@@ -53,6 +53,15 @@ sudo zypper install /tmp/kindle-for-linux.rpm
 kindle-for-linux --setup
 ```
 
+**Flatpak (x86_64, emulator backend):**
+```sh
+git clone https://github.com/andrew-behery/kindle-for-linux.git
+cd kindle-for-linux
+./packaging/flatpak/build.sh --install
+flatpak run io.github.andrew_behery.KindleForLinux
+```
+*(Requires `flatpak`, `flatpak-builder`, and KVM; `build.sh` installs the GNOME 50 runtime/SDK from Flathub if needed and writes a `.flatpak` bundle to `dist/`. The Flatpak always uses the Android emulator inside `~/.var/app/io.github.andrew_behery.KindleForLinux/`, and first launch opens a setup window where you can also pick a local APK.)*
+
 **Any distro (from source):**
 ```sh
 git clone https://github.com/andrew-behery/kindle-for-linux.git
@@ -107,7 +116,7 @@ Already have the Kindle APK? `kindle-for-linux --setup --apk kindle.apk` (or `./
 
 ## Use
 
-Open **Kindle** from your app menu, or run `kindle` (`kindle-for-linux` when installed as a system package, or if another `kindle` command was already there).
+Open **Kindle** from your app menu, or run `kindle` (`kindle-for-linux` when installed as a system package, or `flatpak run io.github.andrew_behery.KindleForLinux` for Flatpak).
 
 - The first open after logging in starts Android in the background (about 20 s). After that,
   Android stays loaded but paused while Kindle is closed, so it reopens in about a second.
@@ -147,7 +156,7 @@ Open **Kindle** from your app menu, or run `kindle` (`kindle-for-linux` when ins
 
 A kernel without binder gets the emulator too. Desktop: Wayland or X11 (on Waydroid under X11,
 Android runs in a hidden `cage` compositor; tested in nested X11 with Xephyr + Openbox). Image-based systems
-(Silverblue, Bazzite, SteamOS) need Waydroid installed their own way first (Bazzite:
+(Silverblue, Bazzite, SteamOS) can use the Flatpak (x86_64 with KVM), Waydroid installed their own way first (Bazzite:
 `ujust setup-waydroid`), or the emulator: `KINDLE_BACKEND=emulator ./install.sh`.
 
 ## Check and measure
@@ -178,6 +187,7 @@ The emulator and everything in it goes with `~/.local/share/kindle-for-linux`. I
 already on your computer before, it stays and only Kindle is removed; otherwise Waydroid, Android
 and everything in it go, along with any firewall rules and the apt repository this added.
 If you installed a system package, remove it afterwards with `apt`, `dnf`, `zypper`, or `pacman`.
+For Flatpak, run `flatpak uninstall --delete-data io.github.andrew_behery.KindleForLinux`.
 
 ## Files
 
@@ -188,6 +198,7 @@ If you installed a system package, remove it afterwards with `apt`, `dnf`, `zypp
 | `~/.local/state/kindle-for-linux/` | `install.log`, `session.log` / `emulator.log`, `window.log`, and what was installed (for uninstall) |
 | `/etc/waydroid-extra/images/` | Waydroid: the pinned Android images |
 | `/var/lib/waydroid/`, `~/.local/share/waydroid/` | Waydroid: its settings, sign-in overlay service, and Android's data |
+| `~/.var/app/io.github.andrew_behery.KindleForLinux/` | Flatpak: sandboxed data, emulator SDK/AVD, state, and cache |
 
 ## License
 
