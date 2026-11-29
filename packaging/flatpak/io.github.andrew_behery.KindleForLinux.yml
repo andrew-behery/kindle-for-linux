@@ -1,0 +1,96 @@
+id: io.github.andrew_behery.KindleForLinux
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+command: kindle-for-linux-flatpak
+
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --device=kvm
+  - --filesystem=xdg-download:ro
+
+modules:
+  # Google's prebuilt Android emulator bundles libXdmcp.so.6 linked against libbsd.so.0.
+  - name: libmd
+    buildsystem: autotools
+    cleanup:
+      - /include
+      - /lib/pkgconfig
+      - /lib/*.a
+      - /lib/*.la
+      - /share/man
+    sources:
+      - type: archive
+        url: https://libbsd.freedesktop.org/releases/libmd-1.3.0.tar.xz
+        sha256: fc0f1eb6b6766470326f2c014693809190e67dba84274a6fbae9d4912d066706
+
+  - name: libbsd
+    buildsystem: autotools
+    cleanup:
+      - /include
+      - /lib/pkgconfig
+      - /lib/*.a
+      - /lib/*.la
+      - /share/man
+    sources:
+      - type: archive
+        url: https://libbsd.freedesktop.org/releases/libbsd-0.12.2.tar.xz
+        sha256: b88cc9163d0c652aaf39a99991d974ddba1c3a9711db8f1b5838af2a14731014
+
+  # Official pinned scrcpy + adb (x86_64), checksum-verified at build time.
+  - name: scrcpy-prebuilt
+    buildsystem: simple
+    build-commands:
+      - install -d /app/lib/kindle-for-linux/scrcpy
+      - cp -a . /app/lib/kindle-for-linux/scrcpy/
+      - printf '5.0.1\n' > /app/lib/kindle-for-linux/scrcpy/kindle-for-linux.version
+    sources:
+      - type: archive
+        only-arches:
+          - x86_64
+        url: https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-linux-x86_64-v5.0.1.tar.gz
+        sha256: 9f969d30cc574816077edecda65719c1c70b0aee1df1ba5fa00779ac07b8fd6e
+
+  - name: kindle-for-linux
+    buildsystem: simple
+    build-commands:
+      - install -d /app/bin /app/share/kindle-for-linux/scrcpy-server
+      - install -d /app/share/applications /app/share/dbus-1/services
+      - install -d /app/share/icons/hicolor/scalable/apps /app/share/metainfo
+      - install -d /app/share/licenses/kindle-for-linux
+
+      # Core launcher, setup, and helper scripts
+      - install -Dm 755 kindle install.sh uninstall.sh verify.sh /app/share/kindle-for-linux/
+      - install -Dm 644 VERSION LICENSE README.md lib.sh apkcert.py apkicon.py getkindle.py /app/share/kindle-for-linux/
+      - chmod 755 /app/share/kindle-for-linux/apkcert.py /app/share/kindle-for-linux/getkindle.py
+
+      # Patched scrcpy server (secure display for in-window Amazon sign-in + desktop input)
+      - install -Dm 644 scrcpy-server/scrcpy-server-secure scrcpy-server/kfl-scrcpy.rc /app/share/kindle-for-linux/scrcpy-server/
+      - install -Dm 755 scrcpy-server/adb-system scrcpy-server/kfl-scrcpy-server /app/share/kindle-for-linux/scrcpy-server/
+      - install -Dm 644 scrcpy-server/scrcpy-server-secure /app/lib/kindle-for-linux/scrcpy/scrcpy-server-secure
+
+      # Flatpak single-instance controller + portal notify-send shim
+      - install -Dm 755 packaging/flatpak/kfl-flatpak-app.py /app/bin/kindle-for-linux-flatpak
+      - ln -sfn kindle-for-linux-flatpak /app/bin/kindle-for-linux
+      - install -Dm 755 packaging/flatpak/notify-send-portal /app/bin/notify-send
+
+      # Desktop integration
+      - install -Dm 644 packaging/flatpak/io.github.andrew_behery.KindleForLinux.desktop /app/share/applications/io.github.andrew_behery.KindleForLinux.desktop
+      - install -Dm 644 packaging/flatpak/io.github.andrew_behery.KindleForLinux.service /app/share/dbus-1/services/io.github.andrew_behery.KindleForLinux.service
+      - install -Dm 644 packaging/kindle-for-linux.svg /app/share/icons/hicolor/scalable/apps/io.github.andrew_behery.KindleForLinux.svg
+      - install -Dm 644 packaging/flatpak/io.github.andrew_behery.KindleForLinux.metainfo.xml /app/share/metainfo/io.github.andrew_behery.KindleForLinux.metainfo.xml
+      - install -Dm 644 LICENSE /app/share/licenses/kindle-for-linux/LICENSE
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - dist
+          - __pycache__
+          - .flatpak-builder
+          - .flatpak-work

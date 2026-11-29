@@ -1,0 +1,25 @@
+[Desktop Entry]
+Type=Application
+Name=Kindle
+GenericName=E-book reader
+Comment=The real Kindle Android app on Linux (Flatpak)
+Exec=kindle-for-linux-flatpak
+Icon=io.github.andrew_behery.KindleForLinux
+Terminal=false
+DBusActivatable=true
+Categories=Office;Viewer;
+Keywords=ebook;books;reader;amazon;
+StartupWMClass=io.github.andrew_behery.KindleForLinux
+Actions=sign-in;setup;stop;
+
+[Desktop Action sign-in]
+Name=Sign in to Amazon
+Exec=kindle-for-linux-flatpak --sign-in
+
+[Desktop Action setup]
+Name=Run setup
+Exec=kindle-for-linux-flatpak --setup --gui
+
+[Desktop Action stop]
+Name=Stop Android (free memory)
+Exec=kindle-for-linux-flatpak --stop

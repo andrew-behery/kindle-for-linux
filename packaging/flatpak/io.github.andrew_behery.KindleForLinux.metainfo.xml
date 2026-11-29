@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.andrew_behery.KindleForLinux</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Kindle for Linux</name>
+  <summary>The real Kindle Android app on any x86_64 Linux desktop</summary>
+  <developer id="io.github.andrew_behery">
+    <name>Andrew Behery</name>
+  </developer>
+  <description>
+    <p>
+      Run Amazon's real Kindle Android app on Linux in its own resizable window, with your
+      Amazon library, Send to Kindle documents, and reading position synced across devices.
+    </p>
+    <p>
+      The Flatpak edition runs Android 15 inside Google's Android emulator over KVM with
+      scrcpy for the desktop window, keeping all runtime dependencies self-contained across
+      distributions, immutable desktops, NVIDIA GPUs, and VMs with nested KVM. On first run,
+      setup downloads Google's Android emulator, Android 15 system image, and Amazon's
+      signature-verified Kindle APK into the app's sandboxed data directory.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.andrew_behery.KindleForLinux.desktop</launchable>
+  <url type="homepage">https://github.com/andrew-behery/kindle-for-linux</url>
+  <url type="bugtracker">https://github.com/andrew-behery/kindle-for-linux/issues</url>
+  <categories>
+    <category>Office</category>
+    <category>Viewer</category>
+  </categories>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.7" date="2026-11-27" />
+  </releases>
+</component>

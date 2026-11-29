@@ -60,9 +60,11 @@ CACHE_DIR=${XDG_CACHE_HOME:-$HOME/.cache}/kindle-for-linux
 
 apk_arg=""
 check_only=0
+no_launch=0
 while (($#)); do
   case $1 in
     --check) check_only=1 ;;
+    --no-launch) no_launch=1 ;;
     --apk)
       apk_arg=$(readlink -f "${2:?--apk needs a file}")
       shift
@@ -92,7 +94,17 @@ find_kindle_apk() {
   return 1
 }
 explain_kindle_apk() {
-  cat >&2 <<EOF
+  if in_flatpak; then
+    cat >&2 <<EOF
+
+    The Kindle app couldn't be downloaded automatically. To get it yourself:
+    1. Open $KINDLE_APK_PAGE
+    2. Pick the newest 8.x version (not 14.x: that's the Fire tablet build), then the
+       variant for "arm64-v8a", and download the APK into your Downloads folder.
+    3. Click "Choose Kindle APK…" (or rerun setup). The APK is checked against Amazon's signing certificate first.
+EOF
+  else
+    cat >&2 <<EOF
 
     The Kindle app couldn't be downloaded automatically. To get it yourself:
     1. Open $KINDLE_APK_PAGE
@@ -100,6 +112,7 @@ explain_kindle_apk() {
        variant for "arm64-v8a", and download the APK into your Downloads folder.
     3. Run ./install.sh again. The APK is checked against Amazon's signing certificate first.
 EOF
+  fi
 }
 
 # --- Preflight ---------------------------------------------------------------------------------
@@ -132,7 +145,12 @@ has_binder=0
 if grep -qw binder /proc/filesystems || modinfo binder_linux >/dev/null 2>&1; then has_binder=1; fi
 gpu_drivers=$(gpu_drivers_list)
 waydroid_gpu=$(waydroid_gpu_driver || true)
-if [[ -n ${KINDLE_BACKEND:-} ]]; then
+if in_flatpak; then
+  if [[ ${KINDLE_BACKEND:-emulator} != emulator ]]; then
+    die "The Flatpak runs Android in the emulator (Waydroid requires host kernel/LXC access and can't run inside Flatpak)."
+  fi
+  BACKEND=emulator
+elif [[ -n ${KINDLE_BACKEND:-} ]]; then
   BACKEND=$KINDLE_BACKEND
 elif [[ -n $waydroid_gpu && $has_binder == 1 ]] || [[ $arch == aarch64 ]]; then
   BACKEND=waydroid
@@ -208,10 +226,12 @@ if [[ $BACKEND == waydroid ]]; then
   [[ $arch == x86_64 ]] && note "ARM translation: $arm_layer (Kindle is ARM-only)"
 else
   why="no GPU Waydroid can use (${gpu_drivers:-none found})"
-  if [[ " $gpu_drivers " == *" virtio_gpu "* ]] && ! virtio_has_3d; then
+  if in_flatpak; then
+    why="Flatpak"
+  elif [[ " $gpu_drivers " == *" virtio_gpu "* ]] && ! virtio_has_3d; then
     why="virtio_gpu has no 3D acceleration (virgl) enabled"
   fi
-  ((has_binder)) || why="no binder support in this kernel"
+  in_flatpak || ((has_binder)) || why="no binder support in this kernel"
   [[ -z ${KINDLE_BACKEND:-} ]] || why="KINDLE_BACKEND=emulator"
   if [[ $(emu_gpu) == host ]]; then drawing="the GPU"; else drawing="the CPU (SwiftShader)"; fi
   note "Android: Google's Android emulator ($why), drawing with $drawing"
@@ -498,22 +518,26 @@ fi # --- end of the Waydroid-only part -----------------------------------------
 
 say "Kindle's window (scrcpy)"
 if [[ $arch == x86_64 ]]; then
-  if [[ -x $SCRCPY_DIR/scrcpy && $(cat "$SCRCPY_DIR/kindle-for-linux.version" 2>/dev/null) == "$SCRCPY_VERSION" ]]; then
-    note "scrcpy $SCRCPY_VERSION is already installed."
+  if in_flatpak && [[ -x $SCRCPY_DIR/scrcpy ]]; then
+    note "scrcpy $SCRCPY_VERSION (bundled in Flatpak)."
   else
-    note "Downloading scrcpy $SCRCPY_VERSION (official build, checksum-verified)"
-    mkdir -p "$CACHE_DIR"
-    tarball=$CACHE_DIR/scrcpy-linux-x86_64-v$SCRCPY_VERSION.tar.gz
-    fetch_verified "$SCRCPY_URL_x86_64" "$SCRCPY_SHA256_x86_64" "$tarball"
-    rm -rf "$SCRCPY_DIR"
-    mkdir -p "$SCRCPY_DIR"
-    tar -xzf "$tarball" -C "$SCRCPY_DIR" --strip-components=1
-    echo "$SCRCPY_VERSION" >"$SCRCPY_DIR/kindle-for-linux.version"
-    rm -f "$tarball"
+    if [[ -x $SCRCPY_DIR/scrcpy && $(cat "$SCRCPY_DIR/kindle-for-linux.version" 2>/dev/null) == "$SCRCPY_VERSION" ]]; then
+      note "scrcpy $SCRCPY_VERSION is already installed."
+    else
+      note "Downloading scrcpy $SCRCPY_VERSION (official build, checksum-verified)"
+      mkdir -p "$CACHE_DIR"
+      tarball=$CACHE_DIR/scrcpy-linux-x86_64-v$SCRCPY_VERSION.tar.gz
+      fetch_verified "$SCRCPY_URL_x86_64" "$SCRCPY_SHA256_x86_64" "$tarball"
+      rm -rf "$SCRCPY_DIR"
+      mkdir -p "$SCRCPY_DIR"
+      tar -xzf "$tarball" -C "$SCRCPY_DIR" --strip-components=1
+      echo "$SCRCPY_VERSION" >"$SCRCPY_DIR/kindle-for-linux.version"
+      rm -f "$tarball"
+    fi
+    # The same scrcpy server, patched to show Amazon's sign-in page in Kindle's window (see
+    # scrcpy-server/build.sh). It only pairs with this exact scrcpy version.
+    install -m 644 "$here/scrcpy-server/scrcpy-server-secure" "$SCRCPY_DIR/scrcpy-server-secure"
   fi
-  # The same scrcpy server, patched to show Amazon's sign-in page in Kindle's window (see
-  # scrcpy-server/build.sh). It only pairs with this exact scrcpy version.
-  install -m 644 "$here/scrcpy-server/scrcpy-server-secure" "$SCRCPY_DIR/scrcpy-server-secure"
 else
   v=$(scrcpy --version 2>/dev/null | awk 'NR == 1 { print $2 }')
   [[ -n $v && $(printf '%s\n' 4.1 "$v" | sort -V | head -n1) == 4.1 ]] ||
@@ -527,6 +551,12 @@ if [[ $BACKEND == emulator ]]; then
   # KVM runs Android at near-native speed. Most distros let everyone use it; others need the
   # kvm group, which takes effect at the next login (an ACL gives access right away).
   if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+    if in_flatpak; then
+      die "Your user account doesn't have permission to use /dev/kvm yet.
+  Run this once in a terminal on your computer, then open Kindle again:
+    sudo usermod -aG kvm \"$USER\" && sudo setfacl -m \"u:$USER:rw\" /dev/kvm
+  (If setfacl isn't installed, log out and back in after usermod instead.)"
+    fi
     say "Letting you use KVM (hardware virtualization)"
     getent group kvm >/dev/null || root groupadd -r kvm
     root usermod -aG kvm "$USER"
@@ -845,9 +875,34 @@ adb_shell "
     pm revoke '$KINDLE_PKG' \"android.permission.\$perm\" >/dev/null 2>&1 || true
     pm set-permission-flags '$KINDLE_PKG' \"android.permission.\$perm\" user-set user-fixed >/dev/null 2>&1 || true
   done
+  sync
 " || warn "Couldn't set orientation overrides: Kindle may show black bars in wide windows."
 
 # --- Launcher ----------------------------------------------------------------------------------
+
+if in_flatpak; then
+  mkdir -p "$APP_DIR"
+  cmd_name="flatpak run ${FLATPAK_ID:-io.github.andrew_behery.KindleForLinux}"
+  state_set packaged flatpak
+  state_set command "$cmd_name"
+  say "Done"
+  note "Open Kindle from your app menu or with: $cmd_name"
+  if ((no_launch)); then
+    if [[ -z ${KFL_KEEP_ANDROID_RUNNING:-} ]]; then
+      stop_android
+      kfl_adb kill-server >/dev/null 2>&1 || true
+    fi
+    exit 0
+  fi
+  if [[ -n ${fresh_kindle:-} ]]; then
+    say "Last step: sign in to Amazon"
+    note "Kindle opens in a moment at Amazon's sign-in page. Once you're signed in, it reopens"
+    note "with your library."
+    exec "$here/kindle" --sign-in
+  else
+    exec "$here/kindle"
+  fi
+fi
 
 say "Adding Kindle to your app menu"
 mkdir -p "$APP_DIR" "$BIN_DIR" "$APPS_DIR"
@@ -927,6 +982,9 @@ fi
 
 say "Done"
 note "Open Kindle from your app menu (\"$entry_name\") or with: $cmd_name"
+if ((no_launch)); then
+  exit 0
+fi
 if [[ -n ${fresh_kindle:-} ]]; then
   # Amazon's sign-in page can't show in Kindle's usual window (see `kindle --sign-in`), so the
   # first open is the sign-in window.

@@ -2,11 +2,18 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034
 
+in_flatpak() { [[ -n ${FLATPAK_ID:-} || -f /.flatpak-info ]]; }
+
 KINDLE_PKG=com.amazon.kindle
 DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
 APP_DIR=$DATA_HOME/kindle-for-linux
-PKG_DIR=/usr/share/kindle-for-linux
-STATE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/kindle-for-linux
+if in_flatpak; then
+  PKG_DIR=/app/share/kindle-for-linux
+  STATE_DIR=${XDG_STATE_HOME:-$DATA_HOME/state}/kindle-for-linux
+else
+  PKG_DIR=/usr/share/kindle-for-linux
+  STATE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/kindle-for-linux
+fi
 STATE_FILE=$STATE_DIR/state
 APPS_DIR=$DATA_HOME/applications
 BIN_DIR=$HOME/.local/bin
@@ -18,24 +25,38 @@ WAYDROID_CFG=/var/lib/waydroid/waydroid.cfg
 KINDLE_ICON=$APP_DIR/kindle.png
 [[ -f $KINDLE_ICON ]] || KINDLE_ICON=$APP_DIR/kindle.webp
 [[ -f $KINDLE_ICON ]] || KINDLE_ICON=$WAYDROID_DATA/data/icons/$KINDLE_PKG.png
+if [[ ! -f $KINDLE_ICON ]] && in_flatpak; then
+  KINDLE_ICON=/app/share/icons/hicolor/scalable/apps/${FLATPAK_ID:-io.github.andrew_behery.KindleForLinux}.svg
+fi
 [[ -f $KINDLE_ICON ]] || KINDLE_ICON=/usr/share/icons/hicolor/scalable/apps/kindle-for-linux.svg
 # Kindle's window is scrcpy showing a virtual Android screen that follows the window's size.
-# x86_64 gets scrcpy's official build (with its own adb) in SCRCPY_DIR; ARM64 uses the distro's.
-SCRCPY_DIR=$APP_DIR/scrcpy
+# Flatpak bundles scrcpy+adb under /app/lib; native x86_64 puts the official build in APP_DIR/scrcpy; ARM64 uses the distro's.
+if in_flatpak && [[ -x /app/lib/kindle-for-linux/scrcpy/scrcpy ]]; then
+  SCRCPY_DIR=/app/lib/kindle-for-linux/scrcpy
+else
+  SCRCPY_DIR=$APP_DIR/scrcpy
+fi
 ADB_HOME=$APP_DIR/adb       # adb's home directory: holds the key Android trusts (.android/adbkey)
-WINDOW_ID=kindle-for-linux  # the window's app ID; matches kindle-for-linux.desktop
-# Our own adb server on its own port, so it never clashes with an adb you run yourself.
-export ANDROID_ADB_SERVER_PORT=5039
+if in_flatpak; then
+  WINDOW_ID=${FLATPAK_ID:-io.github.andrew_behery.KindleForLinux}
+  # Separate ports from native kindle-for-linux installs (Flatpak shares host loopback).
+  export ANDROID_ADB_SERVER_PORT=5041
+  EMU_CONSOLE_PORT=5594
+else
+  WINDOW_ID=kindle-for-linux  # the window's app ID; matches kindle-for-linux.desktop
+  # Our own adb server on its own port, so it never clashes with an adb you run yourself.
+  export ANDROID_ADB_SERVER_PORT=5039
+  EMU_CONSOLE_PORT=5590       # adb on 5591: outside 5554-5585, where other emulators and adbs look
+fi
 
 # Android runs in one of two ways ("backends"):
 #   waydroid  a container on the host's kernel, drawing with an AMD, Intel or ARM GPU. Light.
-#   emulator  Google's Android emulator (KVM), for NVIDIA-only computers or VMs without a 3D GPU.
+#   emulator  Google's Android emulator (KVM), for NVIDIA-only computers, Flatpak, or VMs without a 3D GPU.
 #             It runs Google's "Google APIs" Android 15 image: the Google-free images have no ARM
 #             translation, and Kindle is ARM-only.
 EMU_SDK=$APP_DIR/sdk        # the emulator and its system image
 EMU_AVD_HOME=$APP_DIR/avd
 EMU_AVD=Kindle             # also the emulator window's title (seen when signing in)
-EMU_CONSOLE_PORT=5590       # adb on 5591: outside 5554-5585, where other emulators and adbs look
 EMU_SERIAL=emulator-$EMU_CONSOLE_PORT
 # ...so our adb server looks there too.
 export ADB_LOCAL_TRANSPORT_MAX_PORT=$((EMU_CONSOLE_PORT + 1))
@@ -76,8 +97,12 @@ state_set() {
   mv -f "$tmp" "$STATE_FILE"
 }
 
-BACKEND=${KINDLE_BACKEND:-$(state_get backend)}
-BACKEND=${BACKEND:-waydroid}
+if in_flatpak; then
+  BACKEND=emulator
+else
+  BACKEND=${KINDLE_BACKEND:-$(state_get backend)}
+  BACKEND=${BACKEND:-waydroid}
+fi
 
 # --- Hardware & VM detection ------------------------------------------------------------------
 
@@ -351,6 +376,10 @@ json_monitor_scale() {
 # Kindle at the right size and sharpness.
 display_scale() {
   local s=""
+  if [[ ${KINDLE_DISPLAY_SCALE:-} =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+    echo "$KINDLE_DISPLAY_SCALE"
+    return 0
+  fi
   if [[ $(display_mode) == x11 ]]; then
     if command -v xrdb >/dev/null; then
       s=$(xrdb -query 2>/dev/null | awk '/^Xft\.dpi:/ { if ($2 > 0) printf "%.3f\n", $2 / 96; exit }')
@@ -372,6 +401,21 @@ display_scale() {
     s=$(wlr-randr --json 2>/dev/null | json_monitor_scale 1 '"enabled"[[:space:]]*:[[:space:]]*true' '' || true)
   fi
   [[ -n $s ]] || s=${GDK_SCALE:-${QT_SCALE_FACTOR:-}}
+  if [[ -z $s ]] && in_flatpak && command -v python3 >/dev/null; then
+    s=$(python3 -c '
+import gi
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk
+d = Gdk.Display.get_default()
+if d:
+    mons = d.get_monitors()
+    if mons.get_n_items() > 0:
+        m = mons.get_item(0)
+        sc = m.get_scale() if hasattr(m, "get_scale") else m.get_scale_factor()
+        if sc and sc > 0:
+            print(f"{sc:g}")
+' 2>/dev/null || true)
+  fi
   [[ $s =~ ^[0-9]+(\.[0-9]+)?$ ]] && echo "$s"
 }
 

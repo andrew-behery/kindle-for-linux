@@ -411,5 +411,66 @@ if command -v flock >/dev/null; then
   assert_not_contains "install.sh --check not blocked by lock" "CHECK:Error: Setup is already running" "$(<"$TMP/lock_test.out")"
 fi
 
+# --- Flatpak mode tests ------------------------------------------------------------------------
+
+printf '==> Flatpak mode & helpers\n'
+fp_env=(
+  FLATPAK_ID=io.github.andrew_behery.KindleForLinux
+  XDG_DATA_HOME="$TMP/fp-data"
+  XDG_CACHE_HOME="$TMP/fp-cache"
+)
+mkdir -p "$TMP/fp-data" "$TMP/fp-cache"
+
+assert_eq "Flatpak lib.sh detects in_flatpak and forces emulator backend" "emulator" \
+  "$(env -u XDG_STATE_HOME "${fp_env[@]}" bash -c "source '$ROOT/lib.sh'; in_flatpak && echo \"\$BACKEND\"")"
+assert_eq "Flatpak lib.sh falls back STATE_DIR under XDG_DATA_HOME when XDG_STATE_HOME unset" \
+  "$TMP/fp-data/state/kindle-for-linux" \
+  "$(env -u XDG_STATE_HOME "${fp_env[@]}" bash -c "source '$ROOT/lib.sh'; echo \"\$STATE_DIR\"")"
+assert_eq "Flatpak lib.sh uses isolated ADB and emulator ports" "5041 5594 io.github.andrew_behery.KindleForLinux" \
+  "$(env "${fp_env[@]}" bash -c "source '$ROOT/lib.sh'; echo \"\$ANDROID_ADB_SERVER_PORT \$EMU_CONSOLE_PORT \$WINDOW_ID\"")"
+assert_eq "display_scale respects KINDLE_DISPLAY_SCALE" "1.75" \
+  "$(KINDLE_DISPLAY_SCALE=1.75 bash -c "source '$ROOT/lib.sh'; display_scale")"
+
+if err=$(env "${fp_env[@]}" WAYLAND_DISPLAY=wayland-1 KINDLE_BACKEND=waydroid "$ROOT/install.sh" --check 2>&1); then
+  printf '  FAIL Flatpak install.sh --check should reject waydroid backend\n' >&2
+  FAIL=$((FAIL + 1))
+else
+  assert_contains "Flatpak install.sh --check rejects waydroid backend" "can't run inside Flatpak" "$err"
+fi
+
+fp_diag=$(env -u XDG_STATE_HOME "${fp_env[@]}" "$ROOT/kindle" --diagnostics)
+assert_contains "Flatpak diagnostics reports flatpak=yes" "flatpak=yes (io.github.andrew_behery.KindleForLinux)" "$fp_diag"
+assert_contains "Flatpak diagnostics reports emulator backend" "backend:        emulator" "$fp_diag"
+
+# Stateless / headless Flatpak wrapper invocations work without D-Bus
+fp_ver=$(env -u DBUS_SESSION_BUS_ADDRESS "${fp_env[@]}" KFL_SHARE_DIR="$ROOT" \
+  python3 "$ROOT/packaging/flatpak/kfl-flatpak-app.py" --version)
+assert_eq "Flatpak wrapper --version works headless" "kindle-for-linux $ver_file" "$fp_ver"
+
+fp_status=$(env -u DBUS_SESSION_BUS_ADDRESS -u XDG_STATE_HOME "${fp_env[@]}" KFL_SHARE_DIR="$ROOT" \
+  python3 "$ROOT/packaging/flatpak/kfl-flatpak-app.py" --status)
+assert_contains "Flatpak wrapper --status works headless" "Not set up yet" "$fp_status"
+
+if command -v desktop-file-validate >/dev/null; then
+  desktop-file-validate "$ROOT/packaging/flatpak/io.github.andrew_behery.KindleForLinux.desktop"
+  printf '  ok   Flatpak .desktop validates cleanly\n'
+  PASS=$((PASS + 1))
+fi
+
+python3 - "$ROOT" <<'PYFP'
+import importlib.util, os, xml.etree.ElementTree as ET
+
+root = __import__("sys").argv[1]
+spec = importlib.util.spec_from_file_location("kfl_fp", os.path.join(root, "packaging/flatpak/kfl-flatpak-app.py"))
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+assert mod.strip_ansi("\x1b[1;34m==> Hello\x1b[0m") == "==> Hello"
+
+tree = ET.parse(os.path.join(root, "packaging/flatpak/io.github.andrew_behery.KindleForLinux.metainfo.xml"))
+assert tree.getroot().findtext("id") == "io.github.andrew_behery.KindleForLinux"
+print("  ok   Flatpak Python helper & metainfo XML valid")
+PYFP
+PASS=$((PASS + 1))
+
 printf '\n%d passed, %d failed.\n' "$PASS" "$FAIL"
 ((FAIL == 0))

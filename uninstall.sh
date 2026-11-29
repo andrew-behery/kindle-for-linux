@@ -13,6 +13,24 @@ source "$here/lib.sh"
 yes=0
 [[ ${1:-} == --yes || ${1:-} == -y ]] && yes=1
 
+if in_flatpak; then
+  echo "This removes Kindle for Linux's Android emulator, downloaded books, and state inside the Flatpak."
+  if ((!yes)); then
+    read -rp "Continue? [y/N] " ans
+    [[ $ans == [yY]* ]] || exit 0
+  fi
+  if [[ -d $EMU_SDK ]]; then
+    say "Stopping the Android emulator"
+    BACKEND=emulator stop_android
+  fi
+  kfl_adb kill-server >/dev/null 2>&1 || true
+  say "Removing Kindle data"
+  rm -rf "$APP_DIR" "$STATE_DIR" "${XDG_CACHE_HOME:-$HOME/.cache}/kindle-for-linux"
+  note "To remove the Flatpak app itself, run: flatpak uninstall --delete-data ${FLATPAK_ID:-io.github.andrew_behery.KindleForLinux}"
+  echo "Done."
+  exit 0
+fi
+
 preexisting=$(state_get waydroid_preexisting)
 # Did this tool use Waydroid at all? (Not on emulator-only installs.)
 used_waydroid=$(state_get images_installed_by_us)$(state_get waydroid_installed_by_us)$(state_get arm_layer)$(state_get waydroid_signin_service)

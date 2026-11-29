@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=io.github.andrew_behery.KindleForLinux
+Exec=/app/bin/kindle-for-linux-flatpak --gapplication-service

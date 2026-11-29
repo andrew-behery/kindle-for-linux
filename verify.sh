@@ -75,10 +75,15 @@ else
     bad "virtual device missing (rerun install.sh)"
   fi
 fi
-launcher=$APP_DIR/kindle
-[[ $(state_get packaged) != 1 && $here != "$PKG_DIR" ]] || launcher=$PKG_DIR/kindle
-desktop_entry=$DESKTOP_FILE
-[[ -f $desktop_entry ]] || desktop_entry=/usr/share/applications/kindle-for-linux.desktop
+if in_flatpak; then
+  launcher=/app/bin/kindle-for-linux-flatpak
+  desktop_entry=/app/share/applications/${FLATPAK_ID:-io.github.andrew_behery.KindleForLinux}.desktop
+else
+  launcher=$APP_DIR/kindle
+  [[ $(state_get packaged) != 1 && $here != "$PKG_DIR" ]] || launcher=$PKG_DIR/kindle
+  desktop_entry=$DESKTOP_FILE
+  [[ -f $desktop_entry ]] || desktop_entry=/usr/share/applications/kindle-for-linux.desktop
+fi
 if [[ -x $launcher && -f $desktop_entry ]]; then ok "launcher and menu entry installed ($(sed -n 's/^Name=//p' "$desktop_entry" | head -n1))"; else bad "launcher or menu entry missing"; fi
 if [[ -f $KINDLE_ICON ]]; then ok "icon: $KINDLE_ICON"; else bad "no icon for Kindle"; fi
 if [[ -n $(scrcpy_bin) ]]; then ok "$("$(scrcpy_bin)" --version 2>/dev/null | head -n1 | cut -d' ' -f1-2) ($(scrcpy_bin))"; else bad "scrcpy missing (Kindle's window)"; fi

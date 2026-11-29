@@ -27,7 +27,13 @@ fail() { # TITLE [BODY]
 # For messages: the command as installed, and the state folder as people would type it.
 CMD=$(state_get command)
 if [[ -z $CMD ]]; then
-  if [[ $here == "$PKG_DIR" ]]; then CMD=kindle-for-linux; else CMD=kindle; fi
+  if in_flatpak; then
+    CMD="flatpak run ${FLATPAK_ID:-io.github.andrew_behery.KindleForLinux}"
+  elif [[ $here == "$PKG_DIR" ]]; then
+    CMD=kindle-for-linux
+  else
+    CMD=kindle
+  fi
 fi
 STATE_DISPLAY=${STATE_DIR/#$HOME/\~}
 
@@ -107,7 +113,7 @@ run_in_terminal() { # cmd [args...]
 
 run_setup() {
   [[ -x $here/install.sh ]] || fail "Setup script is missing." "Reinstall kindle-for-linux."
-  if [[ -t 0 || -t 1 || " $* " == *" --check "* ]]; then
+  if in_flatpak || [[ -t 0 || -t 1 || " $* " == *" --check "* ]]; then
     exec "$here/install.sh" "$@"
   else
     run_in_terminal "$here/install.sh" "$@"
@@ -739,7 +745,13 @@ sign_in_window() {
     notify "Signed in" "You can close the Android window now."
   fi
   exec 9>&-
-  ((!signed_in)) || setsid -f "$here/kindle" >/dev/null 2>&1 </dev/null
+  if ((signed_in)); then
+    if in_flatpak; then
+      exec "$here/kindle"
+    else
+      setsid -f "$here/kindle" >/dev/null 2>&1 </dev/null
+    fi
+  fi
 }
 
 diagnostics() {
@@ -768,8 +780,9 @@ diagnostics() {
   elif in_vm; then
     vm="yes"
   fi
-  local ostree="no"
+  local ostree="no" flatpak_str="no"
   [[ ! -e /run/ostree-booted ]] || ostree="yes"
+  if in_flatpak; then flatpak_str="yes (${FLATPAK_ID:-unknown})"; fi
 
   local cpu_vendor="" cpu_model="" cores="?"
   if [[ -r /proc/cpuinfo ]]; then
@@ -898,7 +911,7 @@ diagnostics() {
   printf '\n[System]\n'
   printf 'distro:         %s\n' "$distro"
   printf 'kernel:         %s (%s)\n' "$(uname -sr)" "$(uname -m)"
-  printf 'vm:             %s (ostree=%s)\n' "$vm" "$ostree"
+  printf 'vm:             %s (ostree=%s, flatpak=%s)\n' "$vm" "$ostree" "$flatpak_str"
   printf 'cpu:            %s%s (%s cores)\n' "${cpu_vendor:+$cpu_vendor — }" "${cpu_model:-unknown}" "$cores"
   printf 'memory:         %s\n' "$mem"
   printf 'disk_root:      %s\n' "$disk_root"
