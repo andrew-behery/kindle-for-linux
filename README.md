@@ -23,11 +23,11 @@ menus (see [Use](#use)).
 
 ## Install
 
-Install the package for your distro from the [Releases](https://github.com/andrew-behery/kindle-for-linux/releases) page, or install from source below.
+Install a package or Flatpak from the [Releases](https://github.com/andrew-behery/kindle-for-linux/releases) page ([changelog](CHANGELOG.md)), or install from source below.
 
 **Arch Linux:**
 ```sh
-curl -fL https://github.com/andrew-behery/kindle-for-linux/releases/download/v0.1.7/kindle-for-linux-0.1.7-1-any.pkg.tar.zst -o /tmp/kindle-for-linux.pkg.tar.zst
+curl -fL https://github.com/andrew-behery/kindle-for-linux/releases/download/v0.1.8/kindle-for-linux-0.1.8-1-any.pkg.tar.zst -o /tmp/kindle-for-linux.pkg.tar.zst
 sudo pacman -U /tmp/kindle-for-linux.pkg.tar.zst
 kindle-for-linux --setup
 ```
@@ -35,32 +35,31 @@ kindle-for-linux --setup
 
 **Debian, Ubuntu, Linux Mint:**
 ```sh
-curl -fL https://github.com/andrew-behery/kindle-for-linux/releases/download/v0.1.7/kindle-for-linux_0.1.7_all.deb -o /tmp/kindle-for-linux.deb
+curl -fL https://github.com/andrew-behery/kindle-for-linux/releases/download/v0.1.8/kindle-for-linux_0.1.8_all.deb -o /tmp/kindle-for-linux.deb
 sudo apt install /tmp/kindle-for-linux.deb
 kindle-for-linux --setup
 ```
 
 **Fedora:**
 ```sh
-sudo dnf install https://github.com/andrew-behery/kindle-for-linux/releases/download/v0.1.7/kindle-for-linux-0.1.7-1.noarch.rpm
+sudo dnf install https://github.com/andrew-behery/kindle-for-linux/releases/download/v0.1.8/kindle-for-linux-0.1.8-1.noarch.rpm
 kindle-for-linux --setup
 ```
 
 **openSUSE:**
 ```sh
-curl -fL https://github.com/andrew-behery/kindle-for-linux/releases/download/v0.1.7/kindle-for-linux-0.1.7-1.noarch.rpm -o /tmp/kindle-for-linux.rpm
+curl -fL https://github.com/andrew-behery/kindle-for-linux/releases/download/v0.1.8/kindle-for-linux-0.1.8-1.noarch.rpm -o /tmp/kindle-for-linux.rpm
 sudo zypper install /tmp/kindle-for-linux.rpm
 kindle-for-linux --setup
 ```
 
 **Flatpak (x86_64, emulator backend):**
 ```sh
-git clone https://github.com/andrew-behery/kindle-for-linux.git
-cd kindle-for-linux
-./packaging/flatpak/build.sh --install
+curl -fL https://github.com/andrew-behery/kindle-for-linux/releases/download/v0.1.8/kindle-for-linux-0.1.8-x86_64.flatpak -o /tmp/kindle-for-linux.flatpak
+flatpak install --user /tmp/kindle-for-linux.flatpak
 flatpak run io.github.andrew_behery.KindleForLinux
 ```
-*(Requires `flatpak`, `flatpak-builder`, and KVM; `build.sh` installs the GNOME 50 runtime/SDK from Flathub if needed and writes a `.flatpak` bundle to `dist/`. The Flatpak always uses the Android emulator inside `~/.var/app/io.github.andrew_behery.KindleForLinux/`, and first launch opens a setup window where you can also pick a local APK.)*
+*(Requires `flatpak` and KVM; the GNOME 50 runtime is pulled from Flathub automatically if needed. The Flatpak always uses the Android emulator inside `~/.var/app/io.github.andrew_behery.KindleForLinux/`, and first launch opens a graphical setup window where you can also pick a local APK. To build the bundle from source instead, run `./packaging/flatpak/build.sh --install` with `flatpak-builder`.)*
 
 **Any distro (from source):**
 ```sh

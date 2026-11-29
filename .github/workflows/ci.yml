@@ -13,10 +13,10 @@ jobs:
 
       - name: Check shell scripts and Python helpers
         run: |
-          bash -n install.sh kindle lib.sh uninstall.sh verify.sh scrcpy-server/adb-system scrcpy-server/build.sh packaging/build.sh tests/run.sh
+          bash -n install.sh kindle lib.sh uninstall.sh verify.sh scrcpy-server/adb-system scrcpy-server/build.sh packaging/build.sh packaging/flatpak/build.sh tests/run.sh
           sh -n scrcpy-server/kfl-scrcpy-server
-          python3 -m py_compile apkcert.py apkicon.py getkindle.py
-          shellcheck -x install.sh kindle lib.sh uninstall.sh verify.sh scrcpy-server/adb-system packaging/build.sh tests/run.sh
+          python3 -m py_compile apkcert.py apkicon.py getkindle.py packaging/flatpak/kfl-flatpak-app.py packaging/flatpak/notify-send-portal
+          shellcheck -x install.sh kindle lib.sh uninstall.sh verify.sh scrcpy-server/adb-system packaging/build.sh packaging/flatpak/build.sh tests/run.sh
           shellcheck -s sh scrcpy-server/kfl-scrcpy-server
 
       - name: Run unit and CLI tests

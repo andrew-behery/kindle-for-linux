@@ -1,0 +1,75 @@
+# Changelog
+
+All notable changes to Kindle for Linux are documented here.
+
+## [v0.1.8] - 2026-11-29
+
+### Added
+- **Flatpak support (`io.github.andrew_behery.KindleForLinux`, x86_64):**
+  - Prebuilt single-file `.flatpak` bundle (`kindle-for-linux-0.1.8-x86_64.flatpak`) published on GitHub Releases alongside `.deb`, `.rpm`, Arch, and tarball packages, plus a local build script (`./packaging/flatpak/build.sh [--install]`).
+  - Flatpak manifest built on the GNOME 50 runtime (`org.gnome.Platform` 50), bundling `libmd`, `libbsd` (required by Google's Android emulator), and pinned checksum-verified `scrcpy 5.0.1` + `adb` + patched `scrcpy-server-secure`.
+  - Single-instance Flatpak controller (`packaging/flatpak/kfl-flatpak-app.py`) using `Gio.Application`, the XDG Background portal, and a per-app control socket so the paused Android emulator survives between window closes (~1 s reopen) instead of being terminated by Flatpak's PID namespace, while forwarding subsequent launches, desktop actions (*Sign in to Amazon*, *Run setup*, *Stop Android*), and CLI flags (`--status`, `--stop`, `--diagnostics`, `--verify`, `--density`, `--uninstall`, `--sign-in`, `--setup`) into the running instance.
+  - Native GTK4 / Libadwaita first-run setup window inside Flatpak with live progress, expandable log output, an APKMirror link, and a FileChooser portal button (*Choose Kindle APK…*) for local APKs.
+  - Portal-backed `notify-send` shim (`packaging/flatpak/notify-send-portal`) using `org.freedesktop.portal.Notification`, plus Flatpak desktop entry, D-Bus service, and AppStream metainfo.
+- **`install.sh --no-launch`** flag to complete setup without immediately opening Kindle (used by the Flatpak setup GUI).
+- **`KINDLE_DISPLAY_SCALE` override** and GDK4 monitor scale detection fallback in `lib.sh` so HiDPI scaling works inside Flatpak without host compositor CLI tools.
+- **Flatpak unit tests** (11 new checks in `tests/run.sh`, bringing the suite to 67 passing checks) and automated Flatpak bundle build, smoke test, and release publishing in GitHub Actions.
+
+### Changed
+- **Sandboxed runtime isolation (`lib.sh`, `install.sh`, `kindle`, `uninstall.sh`, `verify.sh`):**
+  - Detects Flatpak via `in_flatpak()`, forces the `emulator` backend (rejecting `KINDLE_BACKEND=waydroid` with a clear explanation), resolves bundled `/app/lib/kindle-for-linux/scrcpy` and `/app/share/kindle-for-linux`, and falls back `STATE_DIR` under `XDG_DATA_HOME/state` on Flatpak < 1.15.
+  - Uses isolated loopback ports in Flatpak (`ANDROID_ADB_SERVER_PORT=5041`, `EMU_CONSOLE_PORT=5594`) so a Flatpak install can coexist cleanly with a native install.
+  - Shows a clear host `/dev/kvm` permission command inside Flatpak instead of attempting `sudo` inside the sandbox.
+  - Calls `sync` after Android orientation/permission setup in `install.sh`, runs `--setup` directly without a host terminal in Flatpak, uses `exec` for post-sign-in handoff in Flatpak, and reports `flatpak=yes/no` in `kindle --diagnostics`.
+- **Documentation (`README.md`):** Updated install instructions and release download links to `v0.1.8`, including direct Flatpak bundle installation, usage, image-based distro guidance, uninstall, and sandbox file paths.
+
+### Fixed
+- **CI:** Installed `util-linux` in the Fedora container smoke test so `su` is available for non-root package checks.
+
+**Full Changelog**: https://github.com/andrew-behery/kindle-for-linux/compare/v0.1.7...v0.1.8
+
+## [v0.1.7] - 2026-11-27
+
+- Hardened Waydroid setup and recovery for stuck `netd`, added `install.lock`, automatic Android restart/retry on boot networking failures, `--diagnostics`, bug report template, offline unit test suite (`tests/run.sh`), expanded CI matrix, and weekly APKMirror check workflow.
+
+**Full Changelog**: https://github.com/andrew-behery/kindle-for-linux/compare/v0.1.6...v0.1.7
+
+## [v0.1.6] - 2026-11-27
+
+- Added desktop keyboard and mouse bindings for Kindle (`KindleInput` in patched `scrcpy-server`): `Ctrl+F` search, animated page turns via wheel/arrows/Page Up/Down/Space, right-click press-and-hold menu/selection, `Esc` to close menus/dialogs, `Shift+wheel` horizontal scroll, and mouse back button.
+
+**Full Changelog**: https://github.com/andrew-behery/kindle-for-linux/compare/v0.1.5...v0.1.6
+
+## [v0.1.5] - 2026-11-27
+
+- Fixed flex-display resize crashes, improved VM/emulator resource usage, and hardened helper scripts.
+
+**Full Changelog**: https://github.com/andrew-behery/kindle-for-linux/compare/v0.1.4...v0.1.5
+
+## [v0.1.4] - 2026-11-27
+
+- Fixed cold-start race, Waydroid sign-in loop, VM GPU check, text sharpness, and book font scaling.
+
+**Full Changelog**: https://github.com/andrew-behery/kindle-for-linux/compare/v0.1.3...v0.1.4
+
+## [v0.1.3] - 2026-11-26
+
+- Close Kindle's window automatically if you back out of the app on Android.
+
+**Full Changelog**: https://github.com/andrew-behery/kindle-for-linux/compare/v0.1.2...v0.1.3
+
+## [v0.1.2] - 2026-11-26
+
+- Emulator: forward `adbd` over QEMU TCP instead of `virtio-vsock`.
+
+**Full Changelog**: https://github.com/andrew-behery/kindle-for-linux/compare/v0.1.1...v0.1.2
+
+## [v0.1.1] - 2026-11-26
+
+- Reopen Kindle's window automatically when the emulator's `adb` link drops momentarily.
+
+**Full Changelog**: https://github.com/andrew-behery/kindle-for-linux/compare/v0.1.0...v0.1.1
+
+## [v0.1.0] - 2026-11-26
+
+- Initial packaged release (`.deb`, `.rpm`, Arch `.pkg.tar.zst`, `PKGBUILD`, and universal `.tar.gz`).

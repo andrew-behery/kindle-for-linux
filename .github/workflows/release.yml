@@ -95,21 +95,78 @@ jobs:
           name: arch-packages
           path: arch-dist/
 
-  publish:
-    needs: [build, test-ubuntu, test-fedora, test-opensuse, build-arch]
+  build-flatpak:
+    needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Flatpak build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder desktop-file-utils appstream
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: Validate Flatpak metadata
+        run: |
+          desktop-file-validate packaging/flatpak/io.github.andrew_behery.KindleForLinux.desktop
+          appstreamcli validate --no-net packaging/flatpak/io.github.andrew_behery.KindleForLinux.metainfo.xml
+
+      - name: Build and smoke-test Flatpak bundle
+        run: |
+          ./packaging/flatpak/build.sh
+          flatpak install --user -y --noninteractive ./dist/kindle-for-linux-*-x86_64.flatpak
+          env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
+            flatpak run io.github.andrew_behery.KindleForLinux --version
+          env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
+            flatpak run io.github.andrew_behery.KindleForLinux --status
+          env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
+            flatpak run io.github.andrew_behery.KindleForLinux --diagnostics >/dev/null
+          mkdir -p flatpak-dist
+          cp dist/kindle-for-linux-*-x86_64.flatpak flatpak-dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak-packages
+          path: flatpak-dist/
+
+  publish:
+    needs: [build, test-ubuntu, test-fedora, test-opensuse, build-arch, build-flatpak]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: release-packages, path: dist/ }
       - uses: actions/download-artifact@v4
         with: { name: arch-packages, path: dist/ }
+      - uses: actions/download-artifact@v4
+        with: { name: flatpak-packages, path: dist/ }
       - name: Refresh SHA256SUMS
         run: (cd dist && sha256sum kindle-for-linux* >SHA256SUMS)
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          python3 - <<'PY'
+          import os, re
+          tag = os.environ["GITHUB_REF_NAME"]
+          if os.path.isfile("CHANGELOG.md"):
+              text = open("CHANGELOG.md", encoding="utf-8").read()
+              m = re.search(rf"(?ms)^## \[{re.escape(tag)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text)
+              if m:
+                  with open("/tmp/release-notes.md", "w", encoding="utf-8") as f:
+                      f.write(m.group(1).strip() + "\n")
+          PY
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "Kindle for Linux $GITHUB_REF_NAME" \
-            --generate-notes
+          if [[ -s /tmp/release-notes.md ]]; then
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Kindle for Linux $GITHUB_REF_NAME" \
+              --notes-file /tmp/release-notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Kindle for Linux $GITHUB_REF_NAME" \
+              --generate-notes
+          fi

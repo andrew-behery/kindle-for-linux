@@ -30,6 +30,16 @@
   </categories>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.1.8" date="2026-11-29">
+      <description>
+        <p>Added x86_64 Flatpak support using the sandboxed Android emulator backend.</p>
+        <ul>
+          <li>Self-contained Flatpak bundle built on GNOME 50 with bundled scrcpy/adb and libbsd/libmd for Google's Android emulator.</li>
+          <li>Single-instance background controller keeping Android paused in RAM for fast reopens, plus a GTK4/Libadwaita first-run setup window with a local APK picker.</li>
+          <li>Sandboxed emulator isolation with dedicated ADB/emulator ports, GDK4 display scale detection, and desktop portal notifications.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.7" date="2026-11-27" />
   </releases>
 </component>

@@ -65,11 +65,17 @@ if ! flatpak info "org.gnome.Platform/$arch/$RUNTIME_VER" >/dev/null 2>&1 ||
 fi
 
 echo "==> Building Flatpak ($APP_ID $VERSION, $arch)"
+builder_args=(
+  --force-clean
+  --user
+  --state-dir="$state_dir"
+  --repo="$repo_dir"
+)
+if [[ ! -w /dev/fuse || ${CI:-} == true ]]; then
+  builder_args+=(--disable-rofiles-fuse)
+fi
 flatpak-builder \
-  --force-clean \
-  --user \
-  --state-dir="$state_dir" \
-  --repo="$repo_dir" \
+  "${builder_args[@]}" \
   "$build_dir" \
   "$script_dir/$APP_ID.yml"
 
