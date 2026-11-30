@@ -421,29 +421,17 @@ if d:
   [[ $s =~ ^[0-9]+(\.[0-9]+)?$ ]] && echo "$s"
 }
 
-# Whether Kindle's window can be measured in the desktop's real pixels on Wayland: 1, or 0 when
-# only in desktop (logical) pixels. scrcpy makes Android's screen as many pixels as its window is
-# units, and SDL measures a Wayland window in real pixels only in its scale-to-display mode, which
-# needs the xdg-output protocol. Compositors offer that to every app, except that Hyprland hides
-# it from sandboxed ones (Flatpak's security context), so there the window stays in logical
-# pixels. The Flatpak app sets KINDLE_REAL_PIXELS; the check below is the fallback.
+# Whether Kindle's window is measured in the desktop's real pixels on Wayland: 1, or 0 when only
+# in desktop (logical) pixels. scrcpy makes Android's screen as many pixels as its window is
+# units. scrcpy 5.0.1 measures a Wayland window in real pixels only in SDL's scale-to-display
+# mode, which `kindle` turns on and which needs the xdg-output protocol: compositors offer that
+# to every app outside a sandbox. The Flatpak's scrcpy is built with scrcpy's own fix that always
+# measures it in real pixels (packaging/flatpak/scrcpy-physical-pixels.patch), so it doesn't
+# need xdg-output, which Hyprland hides from sandboxed apps. KINDLE_REAL_PIXELS overrides.
 display_real_pixels() {
   if [[ ${KINDLE_REAL_PIXELS:-} == [01] ]]; then
     echo "$KINDLE_REAL_PIXELS"
     return 0
-  fi
-  if [[ $(display_mode) == wayland ]] && in_flatpak && command -v python3 >/dev/null; then
-    python3 -c '
-import gi
-gi.require_version("Gtk", "4.0")
-gi.require_version("GdkWayland", "4.0")
-from gi.repository import Gdk, GdkWayland, Gtk
-Gtk.init()
-d = Gdk.Display.get_default()
-if not isinstance(d, GdkWayland.WaylandDisplay):
-    raise SystemExit(1)
-print(1 if d.query_registry("zxdg_output_manager_v1") else 0)
-' 2>/dev/null && return 0
   fi
   echo 1
 }

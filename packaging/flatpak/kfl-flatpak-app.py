@@ -11,7 +11,8 @@ Why this exists inside Flatpak:
 2. Host terminal emulators aren't reachable inside the sandbox, so first-run setup gets a
    native GTK4/Libadwaita progress window with a FileChooser portal button for local APKs.
 3. Compositor CLI tools (hyprctl, swaymsg, kscreen-doctor, xrdb) aren't reachable inside
-   the sandbox, so monitor scale is read natively via GDK4.
+   the sandbox, so monitor scale is read natively via GDK4 (or, where the compositor hides
+   xdg-output from sandboxed apps, measured once per monitor layout with a 1×1 window).
 """
 
 from __future__ import annotations
@@ -53,19 +54,99 @@ def _ensure_flatpak_state_dir() -> None:
         os.environ["XDG_STATE_HOME"] = os.path.join(data_home, "state")
 
 
-def _detect_display_env() -> dict[str, str]:
-    """How big to draw Kindle, asked of GDK4 (main thread only), as environment for `kindle`.
+SCALE_FILE = "display-scale.json"
 
-    KINDLE_REAL_PIXELS: whether Kindle's window (scrcpy) can be measured in real pixels; see
-    display_real_pixels in lib.sh. On Wayland, SDL needs the xdg-output protocol for that, and
-    Hyprland hides it from Flatpak apps. GDK then also sees only each output's whole-number
-    scale (2 for 1.6), so no scale is passed and `kindle` sizes Kindle in logical pixels.
-    KINDLE_DISPLAY_SCALE: the desktop's scale factor. On X11 that's GDK's whole-number window
-    scale or Xft.dpi / 96 (how KDE, Xfce and Cinnamon scale), whichever is larger.
+
+def _monitor_layout(disp) -> str:
+    """The monitors as GDK sees them without xdg-output (connector, size, whole-number scale):
+    a scale measured for one layout is kept until the layout changes."""
+    mons = disp.get_monitors()
+    parts = []
+    for i in range(mons.get_n_items()):
+        m = mons.get_item(i)
+        g = m.get_geometry()
+        parts.append(f"{m.get_connector() or i}:{g.width}x{g.height}@{m.get_scale_factor()}")
+    return ";".join(parts)
+
+
+def _measured_scale(layout: str) -> float | None:
+    try:
+        with open(os.path.join(_state_dir(), SCALE_FILE), encoding="utf-8") as f:
+            data = json.load(f)
+        scale = float(data["scale"])
+        if data.get("monitors") == layout and 0.5 <= scale <= 8:
+            return scale
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def _save_measured_scale(layout: str, scale: float) -> None:
+    path = os.path.join(_state_dir(), SCALE_FILE)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"monitors": layout, "scale": round(scale, 4)}, f)
+        os.replace(path + ".tmp", path)
+    except OSError:
+        pass
+
+
+def _measure_scale_async(callback) -> None:
+    """Learn the desktop's scale from a 1×1 window shown for a moment, then call callback(scale or
+    None) on the main loop. A window gets its real (fractional) scale through the
+    wp-fractional-scale protocol even where xdg-output is hidden. The window can't be resized, so
+    tiling compositors float it instead of rearranging the others."""
+    from gi.repository import GLib, Gtk
+
+    win = Gtk.Window(title="Kindle", decorated=False, resizable=False, default_width=1, default_height=1)
+    done = False
+
+    def finish(scale: float | None) -> bool:
+        nonlocal done
+        if not done:
+            done = True
+            win.destroy()
+            callback(scale if scale and scale > 0 else None)
+        return False
+
+    def check(*_args) -> None:
+        surface = win.get_surface()
+        scale = surface.get_scale() if surface is not None else 0
+        if scale and abs(scale - round(scale)) > 1e-3:
+            finish(scale)
+
+    def on_map(_win) -> None:
+        surface = win.get_surface()
+        surface.connect("notify::scale", check)
+        check()
+        # A whole-number scale gets no fractional update: take it once the window has settled.
+        GLib.timeout_add(400, lambda: finish(surface.get_scale()))
+
+    win.connect("map", on_map)
+    GLib.timeout_add(3000, lambda: finish(None))  # never shown
+    win.present()
+
+
+def _detect_display_env() -> dict[str, str]:
+    return _display_env_and_layout()[0]
+
+
+def _display_env_and_layout() -> tuple[dict[str, str], str | None]:
+    """How big to draw Kindle, asked of GDK4 (main thread only), as environment for `kindle`, and
+    the monitor layout whose scale still has to be measured (see _measure_scale_async), if any.
+
+    KINDLE_REAL_PIXELS: always 1. The Flatpak's scrcpy is built with scrcpy's own fix that sizes
+    its window, and so Android's screen, in real pixels (scrcpy-physical-pixels.patch).
+    KINDLE_DISPLAY_SCALE: the desktop's scale factor, from GDK. Hyprland hides the xdg-output
+    protocol from Flatpak apps, so there GDK sees only each output's whole-number scale (2 for
+    1.6), and the scale measured by a window is used instead (2 until it has been measured). On
+    X11 it's GDK's whole-number window scale or Xft.dpi / 96 (how KDE, Xfce and Cinnamon scale),
+    whichever is larger.
     """
     env: dict[str, str] = {}
     if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
-        return env
+        return env, None
     try:
         import gi
 
@@ -82,20 +163,27 @@ def _detect_display_env() -> dict[str, str]:
             Gtk.init()
         disp = Gdk.Display.get_default()
         if not disp:
-            return env
+            return env, None
+        env["KINDLE_REAL_PIXELS"] = "1"
         wayland = GdkWayland is not None and isinstance(disp, GdkWayland.WaylandDisplay)
         query = getattr(GdkWayland.WaylandDisplay, "query_registry", None) if wayland else None
         if wayland and query is None:
             # The display was wrapped before GdkWayland was loaded, so PyGObject has no methods
-            # for it: leave it to display_real_pixels and display_scale in lib.sh (a new process).
-            return env
-        real_pixels = not wayland or bool(query(disp, "zxdg_output_manager_v1"))
-        env["KINDLE_REAL_PIXELS"] = "1" if real_pixels else "0"
+            # for it: leave it to display_scale in lib.sh (a new process).
+            return env, None
         mons = disp.get_monitors()
-        if not real_pixels or mons.get_n_items() <= 0:
-            return env
+        if mons.get_n_items() <= 0:
+            return env, None
         mon = mons.get_item(0)
-        sc = mon.get_scale() if hasattr(mon, "get_scale") else mon.get_scale_factor()
+        to_measure = None
+        if wayland and not query(disp, "zxdg_output_manager_v1"):
+            layout = _monitor_layout(disp)
+            sc = _measured_scale(layout)
+            if sc is None:
+                sc = mon.get_scale_factor()
+                to_measure = layout
+        else:
+            sc = mon.get_scale() if hasattr(mon, "get_scale") else mon.get_scale_factor()
         if not wayland:
             settings = Gtk.Settings.get_default()
             dpi = settings.get_property("gtk-xft-dpi") if settings else 0
@@ -103,9 +191,10 @@ def _detect_display_env() -> dict[str, str]:
                 sc = max(sc or 1, round(dpi / 1024 / 96, 3))
         if sc and sc > 0:
             env["KINDLE_DISPLAY_SCALE"] = f"{sc:g}"
+        return env, to_measure
     except Exception:
         pass
-    return env
+    return env, None
 
 
 def _state_dir() -> str:
@@ -606,6 +695,7 @@ class KindleFlatpakApp:
         self._lock = threading.Lock()
         self._bg_held = False
         self._setup_held = False
+        self._measuring_scale = False
         self._kindle_proc: subprocess.Popen | None = None
         self._setup_win = None
         self._stopping = False
@@ -839,7 +929,21 @@ class KindleFlatpakApp:
                 return
 
         self._hold_background()
-        self._display_env = _detect_display_env()  # again each time: the desktop's scale can change
+        # Again each time: the desktop's scale can change.
+        self._display_env, to_measure = _display_env_and_layout()
+        if to_measure is not None and not self._measuring_scale:
+            self._measuring_scale = True
+
+            def _measured(scale: float | None) -> None:
+                if scale is not None:
+                    _save_measured_scale(to_measure, scale)
+                self._measuring_scale = False
+                self.launch_kindle(sign_in=sign_in)
+
+            _measure_scale_async(_measured)
+            return
+        if self._measuring_scale:
+            return
         env = self._kindle_env()
 
         cmd = [KINDLE_BIN] + (["--sign-in"] if sign_in else [])

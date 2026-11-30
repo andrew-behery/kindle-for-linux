@@ -158,6 +158,8 @@ assert_eq "display_real_pixels outside Flatpak" "1" \
   "$(env -u FLATPAK_ID -u KINDLE_REAL_PIXELS -u DISPLAY WAYLAND_DISPLAY=wayland-1 bash -c "source '$ROOT/lib.sh'; display_real_pixels")"
 assert_eq "display_real_pixels respects KINDLE_REAL_PIXELS=0" "0" \
   "$(KINDLE_REAL_PIXELS=0 bash -c "source '$ROOT/lib.sh'; display_real_pixels")"
+assert_eq "display_real_pixels in the Flatpak (scrcpy built for real pixels)" "1" \
+  "$(env -u KINDLE_REAL_PIXELS -u DISPLAY FLATPAK_ID=io.github.andrew_behery.KindleForLinux WAYLAND_DISPLAY=wayland-1 bash -c "source '$ROOT/lib.sh'; display_real_pixels")"
 
 # The checked-in server was rebuilt from the patch: it keeps flex displays at an even height
 # (Android 15's VP8 encoder shifts the colors of odd heights)
@@ -493,7 +495,7 @@ if command -v desktop-file-validate >/dev/null; then
   PASS=$((PASS + 1))
 fi
 
-python3 - "$ROOT" <<'PYFP'
+KFL_TEST_TMP="$TMP" python3 - "$ROOT" <<'PYFP'
 import importlib.util, os, xml.etree.ElementTree as ET
 
 root = __import__("sys").argv[1]
@@ -509,7 +511,25 @@ assert tree.getroot().findtext("id") == "io.github.andrew_behery.KindleForLinux"
 with open(os.path.join(root, "packaging/flatpak/io.github.andrew_behery.KindleForLinux.yml")) as f:
     args = [line.strip() for line in f]
 assert "- --socket=x11" in args and "- --socket=fallback-x11" not in args, "Flatpak must grant x11, not fallback-x11"
-print("  ok   Flatpak Python helper, metainfo XML & X11 socket valid")
+
+# The Flatpak builds scrcpy's client with scrcpy's own (unreleased) physical-pixel commits.
+manifest = "\n".join(args)
+assert "- name: scrcpy-client" in manifest and "path: scrcpy-physical-pixels.patch" in manifest
+with open(os.path.join(root, "packaging/flatpak/scrcpy-physical-pixels.patch")) as f:
+    patch = f.read()
+for commit in ("20cecf15c7047768adf38df99700657aa34fa0ea", "ddbffff0d712e8eeaf5b2dceda189dae13b1f481",
+               "8b585e5f51ca6878d30f870045e119f143bcbdcb", "154fa466c8c200faec3ebd0f5fed817d6eecdc72"):
+    assert f"(cherry picked from commit {commit})" in patch, commit
+
+# A measured scale is kept for its monitor layout only.
+state = os.path.join(os.environ["KFL_TEST_TMP"], "fp-scale-state")
+os.environ["XDG_STATE_HOME"] = state
+layout = "eDP-1:960x540@2"
+assert mod._measured_scale(layout) is None
+mod._save_measured_scale(layout, 1.6)
+assert mod._measured_scale(layout) == 1.6
+assert mod._measured_scale("eDP-1:960x540@2;DP-1:1920x1080@1") is None
+print("  ok   Flatpak Python helper, metainfo XML, X11 socket, scrcpy client patch & scale cache valid")
 PYFP
 PASS=$((PASS + 1))
 

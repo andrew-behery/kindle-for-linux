@@ -60,6 +60,24 @@ modules:
         url: https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-linux-x86_64-v5.0.1.tar.gz
         sha256: 9f969d30cc574816077edecda65719c1c70b0aee1df1ba5fa00779ac07b8fd6e
 
+  # scrcpy's client (the window), built from the same v5.0.1 source with scrcpy's own fix for
+  # blurry flex displays on HiDPI screens, which isn't in a release yet (see
+  # scrcpy-physical-pixels.patch). It replaces the prebuilt binary above; adb and the official
+  # scrcpy-server still come from the release. Uses the runtime's SDL3 and FFmpeg (VP8 decoding).
+  - name: scrcpy-client
+    buildsystem: simple
+    build-commands:
+      - meson setup build --prefix=/app --buildtype=release -Db_lto=true -Dcompile_server=false
+        -Dportable=true -Dusb=false -Dv4l2=false
+      - ninja -C build
+      - install -Dm 755 build/app/scrcpy /app/lib/kindle-for-linux/scrcpy/scrcpy
+    sources:
+      - type: archive
+        url: https://github.com/Genymobile/scrcpy/archive/refs/tags/v5.0.1.tar.gz
+        sha256: a24b996ac23d0f674d3237c00b39a97829d8acbe9e1657a6c216fd51ea488ee5
+      - type: patch
+        path: scrcpy-physical-pixels.patch
+
   - name: kindle-for-linux
     buildsystem: simple
     build-commands:

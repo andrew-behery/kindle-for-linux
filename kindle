@@ -372,10 +372,10 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
   # dp is one desktop pixel. (Kindle switches to its phone layout when the window is under 600 dp
   # tall; a larger density would push ordinary tiles there.) Waydroid derives 180 × scale from
   # the compositor: an override set with `wm density` wins. The emulator can't see the desktop,
-  # so the scale is asked of the compositor; when that's unknown, or the window can't be measured
-  # in real pixels (the Flatpak on Hyprland, see display_real_pixels), the window stays in logical
-  # pixels at 160 (right size on any display, less sharp on scaled screens). KINDLE_DENSITY
-  # overrides either way.
+  # so the scale is asked of the compositor (in the Flatpak on Hyprland, measured by the Flatpak
+  # app, see kfl-flatpak-app.py). Kindle's window is in real pixels (see display_real_pixels), so
+  # it's drawn 1:1, sharp; with KINDLE_REAL_PIXELS=0 it stays in logical pixels at 160 instead
+  # (right size on any display, less sharp on scaled screens). KINDLE_DENSITY overrides either way.
   local owned_density="" cur_d=0 over_d=0 phys_d=0
   dmode=$(display_mode)
   owned_density=$(state_get display0_density)
@@ -837,7 +837,7 @@ diagnostics() {
   dmode=$(display_mode)
   dscale=$(display_scale 2>/dev/null || true)
   wpix=real
-  [[ $dmode != wayland || $(display_real_pixels 2>/dev/null) != 0 ]] || wpix="logical (no xdg-output in this sandbox: density 160, scaled up by the compositor)"
+  [[ $dmode != wayland || $(display_real_pixels 2>/dev/null) != 0 ]] || wpix="logical (KINDLE_REAL_PIXELS=0: density 160, scaled up by the compositor)"
   cscheme=$(desktop_color_scheme 2>/dev/null || true)
   for candidate in pacman apt-get dnf zypper; do
     if command -v "$candidate" >/dev/null; then

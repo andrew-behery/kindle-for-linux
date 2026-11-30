@@ -100,6 +100,11 @@ Downloads are checksum-verified. Google's emulator and image come under the
 reopens with your library. Ctrl+V pastes there (from a password manager, say). To sign in again
 later, use the menu entry's **Sign in to Amazon** action or `kindle --sign-in`.
 
+In the Flatpak, scrcpy's window itself is built from scrcpy's v5.0.1 source with scrcpy's own fix
+for blurry flex displays on HiDPI screens, which isn't in a scrcpy release yet
+([`packaging/flatpak/scrcpy-physical-pixels.patch`](packaging/flatpak/scrcpy-physical-pixels.patch):
+four upstream commits, unchanged).
+
 Kindle's window uses scrcpy's own server with a few changes
 ([`scrcpy-server/secure-display.patch`](scrcpy-server/secure-display.patch), built from scrcpy's
 tagged source by [`scrcpy-server/build.sh`](scrcpy-server/build.sh)): Kindle's desktop keys and mouse
@@ -141,10 +146,9 @@ Open **Kindle** from your app menu, or run `kindle` (`kindle-for-linux` when ins
   `kindle --density 110` (or `200` for larger; the default is 160 × your display's scale, and
   `kindle --density reset` restores it). For one launch only: `KINDLE_DENSITY=110 kindle`. Book
   text size is also in Kindle's own reading settings.
-  On Hyprland, the Flatpak's text is slightly softer than the native packages' because Hyprland
-  hides the `xdg-output` protocol from Flatpak apps, so Kindle's window can only use desktop
-  (logical) pixels there, which the compositor scales up. The size is still right; the native
-  packages draw in real pixels.
+  Kindle is drawn in your screen's real pixels, so text stays sharp on scaled (HiDPI) displays.
+  On Hyprland, which hides the `xdg-output` protocol from Flatpak apps, the Flatpak learns your
+  scale the first time Kindle opens on a monitor layout, from a 1×1 window shown for a moment.
 - `kindle --stop` shuts Android down and frees its memory. `kindle --status` shows its state.
 - `kindle --setup`, `kindle --verify [--bench]`, `kindle --diagnostics`, `kindle --uninstall`, and `kindle --version` manage and troubleshoot the install from anywhere.
 

@@ -26,3 +26,6 @@ Third-party components:
 - scrcpy-server/scrcpy-server-secure is built from Genymobile/scrcpy (v5.0.1)
   with scrcpy-server/secure-display.patch, licensed under the Apache License 2.0
   (https://github.com/Genymobile/scrcpy/blob/master/LICENSE).
+- The Flatpak's scrcpy client is built from Genymobile/scrcpy (v5.0.1) with
+  packaging/flatpak/scrcpy-physical-pixels.patch (unchanged commits from scrcpy's
+  own development branch), licensed under the Apache License 2.0.
