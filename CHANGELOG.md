@@ -2,6 +2,13 @@
 
 All notable changes to Kindle for Linux are documented here.
 
+## [Unreleased]
+
+### Fixed
+- **Flatpak setup stuck at "Starting Android" on Wayland desktops:** the manifest granted `fallback-x11`, which hides X11 whenever Wayland is available, but the emulator's host-GPU renderer draws through GLX (even with `-no-window`) and its bundled Qt has only the xcb plugin for the sign-in window. With no X display the renderer failed, and setup waited 5 minutes before failing with "Android didn't start". The Flatpak now grants `--socket=x11`; Kindle's window (scrcpy) and the setup window still use Wayland.
+- **Emulator renderer failures no longer hang (`lib.sh`):** when `-gpu host` can't start its renderer, QEMU keeps running without booting, so the SwiftShader fallback (which only ran when the emulator quit) never kicked in. `emu_start` now spots the failure in `emulator.log`, stops that emulator, and retries with SwiftShader at once, including for a stuck emulator left over from an earlier attempt.
+- **`emu_gpu` picks SwiftShader when there's no X display**, rather than a `-gpu host` that can't draw.
+
 ## [v0.1.8] - 2026-11-29
 
 ### Added

@@ -610,14 +610,15 @@ avd_ram_mb() {
 }
 
 # GPU: host hardware Vulkan/GLES when a real, accessible 3D render node exists; SwiftShader
-# software rendering on NVIDIA (driver crashes), unaccelerated VMs, VirGL-without-Venus VMs, or
-# after a previous `-gpu host` startup failure. KINDLE_EMULATOR_GPU overrides.
+# software rendering on NVIDIA (driver crashes), unaccelerated VMs, VirGL-without-Venus VMs, with
+# no X display (the host renderer draws through GLX, even with -no-window), or after a previous
+# `-gpu host` startup failure. KINDLE_EMULATOR_GPU overrides.
 emu_gpu() {
   if [[ -n ${KINDLE_EMULATOR_GPU:-} ]]; then
     echo "$KINDLE_EMULATOR_GPU"
     return 0
   fi
-  if [[ -e /proc/driver/nvidia/version || $(state_get emu_gpu_fallback) == 1 ]]; then
+  if [[ -z ${DISPLAY:-} || -e /proc/driver/nvidia/version || $(state_get emu_gpu_fallback) == 1 ]]; then
     echo swiftshader_indirect
     return 0
   fi
@@ -679,6 +680,22 @@ _emu_launch() { # $1 = gpu mode, $2 = ram_mb, $3 = log, rest = window flags
     sleep 0.05
   done
 }
+# The emulator couldn't start its renderer. It doesn't quit when that happens: QEMU stays up and
+# Android never boots. $1 = emulator.log
+emu_renderer_failed() { grep -qE 'Could not (start renderer|initialize emulated framebuffer)' "$1" 2>/dev/null; }
+# Kill an emulator that never booted (there's nothing for a clean power-off to save).
+emu_kill() {
+  local pid i
+  pid=$(emu_pid)
+  [[ -n $pid ]] || return 0
+  kill "$pid" 2>/dev/null || true
+  for i in $(seq 1 20); do
+    [[ -n $(emu_pid) ]] || return 0
+    sleep 0.25
+  done
+  kill -9 "$pid" 2>/dev/null || true
+  sleep 0.5
+}
 
 emu_start() { # $1 = seconds to wait for the boot; EMU_WINDOW=1 shows the emulator's own window
   local deadline=$((SECONDS + ${1:-180})) log=$STATE_DIR/emulator.log window=(-no-window) gpu ram_mb cfg
@@ -701,8 +718,12 @@ emu_start() { # $1 = seconds to wait for the boot; EMU_WINDOW=1 shows the emulat
   fi
   until emu_booted; do
     ((SECONDS < deadline)) || return 1
+    # A host-GPU renderer failure leaves QEMU running but never booting: stop it here, so the
+    # fallback below takes over instead of waiting out the deadline. This also catches such an
+    # emulator left over from an earlier attempt, whose output is still in the log.
+    [[ $gpu != host ]] || ! emu_renderer_failed "$log" || emu_kill
     if [[ -z $(emu_pid) ]]; then
-      # Self-heal if `-gpu host` failed on a partial/missing Vulkan driver or VM GPU.
+      # Self-heal if `-gpu host` failed on a partial/missing Vulkan driver, VM GPU, or display.
       if [[ $gpu == host && -z ${KINDLE_EMULATOR_GPU:-} ]]; then
         printf '\n[kindle] Host GPU rendering failed; retrying with SwiftShader software rendering.\n\n' >>"$log"
         state_set emu_gpu_fallback 1

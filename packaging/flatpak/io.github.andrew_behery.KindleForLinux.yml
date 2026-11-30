@@ -8,7 +8,11 @@ finish-args:
   - --share=ipc
   - --share=network
   - --socket=wayland
-  - --socket=fallback-x11
+  # X11 is needed on Wayland desktops too (not fallback-x11, which hides X11 whenever Wayland is
+  # there): the Android emulator's host-GPU renderer draws through GLX even with -no-window, and
+  # its bundled Qt has only the xcb platform plugin, for the sign-in window. Kindle's own window
+  # (scrcpy) and the setup window still use Wayland.
+  - --socket=x11
   - --socket=pulseaudio
   - --device=dri
   - --device=kvm

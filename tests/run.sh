@@ -73,6 +73,19 @@ assert_eq "display_mode wayland" "wayland" "$(env -u DISPLAY WAYLAND_DISPLAY=way
 assert_eq "display_mode x11" "x11" "$(env -u WAYLAND_DISPLAY DISPLAY=:0 bash -c "source '$ROOT/lib.sh'; display_mode")"
 assert_eq "display_mode none" "none" "$(env -u WAYLAND_DISPLAY -u DISPLAY bash -c "source '$ROOT/lib.sh'; display_mode")"
 
+# Emulator GPU mode: the host renderer draws through GLX, so no X display means SwiftShader
+assert_eq "emu_gpu without an X display is SwiftShader" "swiftshader_indirect" \
+  "$(env -u DISPLAY -u KINDLE_EMULATOR_GPU WAYLAND_DISPLAY=wayland-1 bash -c "source '$ROOT/lib.sh'; emu_gpu")"
+assert_eq "emu_gpu KINDLE_EMULATOR_GPU overrides" "host" \
+  "$(env -u DISPLAY KINDLE_EMULATOR_GPU=host bash -c "source '$ROOT/lib.sh'; emu_gpu")"
+emu_log=$TMP/emulator.log
+printf '%s\n' 'ERROR        | Could not initialize emulated framebuffer' 'ERROR        | Could not start renderer' >"$emu_log"
+assert_eq "emu_renderer_failed spots a renderer that never started" "yes" \
+  "$(bash -c "source '$ROOT/lib.sh'; emu_renderer_failed '$emu_log' && echo yes || echo no")"
+printf '%s\n' 'INFO         | Graphics backend: gfxstream' 'INFO         | boot completed' >"$emu_log"
+assert_eq "emu_renderer_failed passes a working renderer" "no" \
+  "$(bash -c "source '$ROOT/lib.sh'; emu_renderer_failed '$emu_log' && echo yes || echo no")"
+
 # json_monitor_scale across Hyprland, Sway, KDE, wlr-randr
 hypr_json='[{"name":"DP-1","focused":false,"scale":1.00},{"name":"HDMI-A-1","focused":true,"scale":1.50}]'
 assert_eq "json_monitor_scale Hyprland focused" "1.50" \
@@ -468,7 +481,12 @@ assert mod.strip_ansi("\x1b[1;34m==> Hello\x1b[0m") == "==> Hello"
 
 tree = ET.parse(os.path.join(root, "packaging/flatpak/io.github.andrew_behery.KindleForLinux.metainfo.xml"))
 assert tree.getroot().findtext("id") == "io.github.andrew_behery.KindleForLinux"
-print("  ok   Flatpak Python helper & metainfo XML valid")
+
+# fallback-x11 hides X11 on Wayland desktops, where the emulator's GLX renderer and xcb-only Qt need it.
+with open(os.path.join(root, "packaging/flatpak/io.github.andrew_behery.KindleForLinux.yml")) as f:
+    args = [line.strip() for line in f]
+assert "- --socket=x11" in args and "- --socket=fallback-x11" not in args, "Flatpak must grant x11, not fallback-x11"
+print("  ok   Flatpak Python helper, metainfo XML & X11 socket valid")
 PYFP
 PASS=$((PASS + 1))
 
