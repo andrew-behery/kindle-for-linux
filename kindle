@@ -102,9 +102,7 @@ prepare_sign_in() { # $1 = density
   [[ -f $SECURE_SERVER && ( $sbin == "$SCRCPY_DIR/scrcpy" || $("$sbin" --version 2>/dev/null | awk 'NR == 1 { print $2 }') == 5.0.1 ) ]] || return 2
   serial=$(android_root "$serial") || return 2
   local launch rc=0
-  # Even height: Android 15's VP8 encoder shifts the colors of odd-height pictures (see
-  # constrainFlex in scrcpy-server/secure-display.patch).
-  sign_in_size="$((900 * $1 / 160))x$(((1100 * $1 / 160 + 1) / 2 * 2))"
+  sign_in_size=$(sign_in_size "$1")
   kfl_adb -s "$serial" shell "
     am force-stop '$KINDLE_PKG' >/dev/null 2>&1 || true
     wm size '$sign_in_size' >/dev/null 2>&1 || true
@@ -490,6 +488,13 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
     break
   done
   [[ $mode != sign-in ]] || restore_main_screen # closed before signing in
+  # Kindle's window size as it closed (its last picture, in real pixels): the next sign-in screen
+  # is made this size, so it fits the window (see sign_in_size).
+  if [[ $mode == normal ]]; then
+    local last
+    last=$(grep -a -o 'Texture: [0-9]*x[0-9]*' "$log" 2>/dev/null | tail -n1 | cut -d' ' -f2 || true)
+    [[ ! $last =~ ^[0-9]+x[0-9]+$ ]] || state_set window_px "$last"
+  fi
   # 0 = window closed. Anything else means Android dropped the connection or scrcpy failed.
   ((rc == 0)) || fail "Kindle's window closed unexpectedly." "Details are in ${log/#$HOME/\~}."
 }

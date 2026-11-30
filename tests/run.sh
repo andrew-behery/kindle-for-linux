@@ -123,6 +123,17 @@ assert_eq "density_for_scale 2" "320" "$(density_for_scale 2)"
 assert_eq "density_for_scale unknown" "160" "$(density_for_scale '')"
 assert_eq "density_for_scale junk" "160" "$(density_for_scale 'abc')"
 
+# The sign-in screen's size: Kindle's last window, else the setup window's (in desktop pixels, times
+# the scale), else a 900x1100 dp page; never smaller than Amazon's page needs; even height
+sis() { bash -c "source '$ROOT/lib.sh'; state_set window_px '$1'; sign_in_size $2" 2>/dev/null; }
+assert_eq "sign_in_size uses Kindle's last window" "930x1000" "$(sis 930x1000 256)"
+assert_eq "sign_in_size rounds the height up to even" "930x1000" "$(sis 930x999 256)"
+assert_eq "sign_in_size uses the setup window's size times the scale" "930x1000" \
+  "$(KINDLE_WINDOW_HINT=581x625 KINDLE_DISPLAY_SCALE=1.6 sis '' 256)"
+assert_eq "sign_in_size ignores a window too small for the page" "900x1100" "$(sis 300x300 160)"
+assert_eq "sign_in_size falls back to a 900x1100 dp page" "1440x1760" "$(sis '' 256)"
+state_set window_px ""
+
 # The checked-in server was rebuilt from the patch: it keeps flex displays at an even height
 # (Android 15's VP8 encoder shifts the colors of odd heights)
 assert_eq "secure-display.patch has the even-height fix" "1" \

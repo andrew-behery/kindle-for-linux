@@ -533,6 +533,7 @@ def _build_setup_window(controller: "KindleFlatpakApp", initial_apk: str | None,
 
             def _launch_next() -> bool:
                 if not state["closed"]:
+                    controller.note_setup_window(win)
                     win.close()
                 if after_setup == "sign-in":
                     controller.launch_kindle(sign_in=True)
@@ -697,6 +698,7 @@ class KindleFlatpakApp:
         self._bg_held = False
         self._setup_held = False
         self._measuring_scale = False
+        self._window_hint: str | None = None
         self._kindle_proc: subprocess.Popen | None = None
         self._setup_win = None
         self._stopping = False
@@ -916,6 +918,27 @@ class KindleFlatpakApp:
             self._setup_held = False
             self.app.release()
 
+    def note_setup_window(self, win) -> None:
+        """Remember what the setup window, about to close, says about where Kindle opens next.
+
+        Its size, when it isn't the size it asked for (a tiling desktop placed it, or you resized
+        it): Kindle's first window opens in the same place, so the sign-in screen is made that
+        size and fills it (KINDLE_WINDOW_HINT, see sign_in_size in lib.sh). And its real scale,
+        so Kindle needn't measure it with a window of its own (see _measure_scale_async).
+        """
+        try:
+            w, h = win.get_width(), win.get_height()
+            dw, dh = win.get_default_size()
+            if w > 0 and h > 0 and (w, h) != (dw, dh):
+                self._window_hint = f"{w}x{h}"
+            _env, layout = _display_env_and_layout()
+            surface = win.get_surface()
+            scale = surface.get_scale() if surface is not None else 0
+            if layout is not None and scale and scale > 0:
+                _save_measured_scale(layout, scale)
+        except Exception:
+            pass
+
     def launch_kindle(self, sign_in: bool = False) -> None:
         from gi.repository import GLib
 
@@ -946,6 +969,9 @@ class KindleFlatpakApp:
         if self._measuring_scale:
             return
         env = self._kindle_env()
+        if self._window_hint:
+            env.setdefault("KINDLE_WINDOW_HINT", self._window_hint)
+            self._window_hint = None
 
         cmd = [KINDLE_BIN] + (["--sign-in"] if sign_in else [])
         _portal_set_status("Kindle is open")

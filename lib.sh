@@ -180,6 +180,29 @@ if d:
   [[ $s =~ ^[0-9]+(\.[0-9]+)?$ ]] && echo "$s"
 }
 
+# The size, in real pixels, of the screen Amazon's sign-in page opens on: a page recreated midway
+# fails (Amazon rejects the device registration), so the sign-in screen can't follow the window
+# and must be the window's size from the start. Kindle's window as it last was (window_px,
+# recorded when it closes), else the size of the window the Flatpak app's setup window had just
+# before (KINDLE_WINDOW_HINT, in desktop pixels: on tiling desktops Kindle opens in the same
+# place), else a 900x1100 dp page. Even height (see constrainFlex in secure-display.patch).
+# $1 = density.
+sign_in_size() {
+  local d=$1 size="" w h min_w min_h
+  size=$(state_get window_px)
+  if [[ ! $size =~ ^[0-9]+x[0-9]+$ && ${KINDLE_WINDOW_HINT:-} =~ ^([0-9]+)x([0-9]+)$ ]]; then
+    size=$(awk -v w="${BASH_REMATCH[1]}" -v h="${BASH_REMATCH[2]}" -v s="$(display_scale || echo 1)" \
+      'BEGIN { if (s <= 0) s = 1; printf "%dx%d", int(w * s + 0.5), int(h * s + 0.5) }')
+  fi
+  min_w=$((360 * d / 160)) min_h=$((480 * d / 160)) # Amazon's page needs about this much room
+  if [[ $size =~ ^([0-9]+)x([0-9]+)$ ]] && ((BASH_REMATCH[1] >= min_w && BASH_REMATCH[2] >= min_h)); then
+    w=${BASH_REMATCH[1]} h=${BASH_REMATCH[2]}
+  else
+    w=$((900 * d / 160)) h=$((1100 * d / 160))
+  fi
+  echo "${w}x$(((h + 1) / 2 * 2))"
+}
+
 # Kindle's screen density at display scale $1: Android's standard 160 × the scale, so one Android
 # dp is one desktop (logical) pixel. Kindle's window is always in the screen's real pixels: the
 # Flatpak's scrcpy is built with scrcpy's own fix for that (scrcpy-physical-pixels.patch), so
@@ -427,6 +450,7 @@ emu_kill() {
 
 emu_start() { # $1 = seconds to wait for the boot; EMU_WINDOW=1 shows the emulator's own window
   local deadline=$((SECONDS + ${1:-180})) log=$STATE_DIR/emulator.log window=(-no-window) gpu ram_mb cfg
+  local off=0 out lock_tries=0
   mkdir -p "$STATE_DIR"
   kfl_adb start-server >/dev/null 2>&1 || true
   [[ ${EMU_WINDOW:-} != 1 ]] || window=()
@@ -452,11 +476,24 @@ emu_start() { # $1 = seconds to wait for the boot; EMU_WINDOW=1 shows the emulat
     # emulator left over from an earlier attempt, whose output is still in the log.
     [[ $gpu != host ]] || ! emu_renderer_failed "$log" || emu_kill
     if [[ -z $(emu_pid) ]]; then
+      # It quit. What it said since it was started:
+      out=$(tail -c +$((off + 1)) "$log" 2>/dev/null || true)
+      # An emulator that is still shutting down (or was killed a moment ago) holds the virtual
+      # device for a few seconds more: that's not a GPU problem, so try again, as it was.
+      if [[ $out == *"Running multiple emulators with the same AVD"* ]] && ((lock_tries < 4)); then
+        lock_tries=$((lock_tries + 1))
+        printf '\n[kindle] Android was still shutting down; starting it again.\n\n' >>"$log"
+        sleep 3
+        off=$(stat -c %s "$log" 2>/dev/null || echo 0)
+        _emu_launch "$gpu" "$ram_mb" "$log" "${window[@]}"
+        continue
+      fi
       # Self-heal if `-gpu host` failed on a partial/missing Vulkan driver, VM GPU, or display.
-      if [[ $gpu == host && -z ${KINDLE_EMULATOR_GPU:-} ]]; then
+      if [[ $gpu == host && -z ${KINDLE_EMULATOR_GPU:-} && $out != *"Running multiple emulators with the same AVD"* ]]; then
         printf '\n[kindle] Host GPU rendering failed; retrying with SwiftShader software rendering.\n\n' >>"$log"
         state_set emu_gpu_fallback 1
         gpu=swiftshader_indirect
+        off=$(stat -c %s "$log" 2>/dev/null || echo 0)
         _emu_launch "$gpu" "$ram_mb" "$log" "${window[@]}"
         continue
       fi
