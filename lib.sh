@@ -352,15 +352,16 @@ avd_ram_mb() {
 }
 
 # GPU: host hardware Vulkan/GLES when a real, accessible 3D render node exists; SwiftShader
-# software rendering on NVIDIA (driver crashes), unaccelerated VMs, VirGL-without-Venus VMs, with
-# no X display (the host renderer draws through GLX, even with -no-window), or after a previous
-# `-gpu host` startup failure. KINDLE_EMULATOR_GPU overrides.
+# software rendering on NVIDIA (driver crashes), unaccelerated VMs, VirGL-without-Venus VMs, or
+# after a previous `-gpu host` startup failure. KINDLE_EMULATOR_GPU overrides. Without a window
+# the host renderer needs no X display (see emu_gl_env); the emulator's own window still does.
 emu_gpu() {
   if [[ -n ${KINDLE_EMULATOR_GPU:-} ]]; then
     echo "$KINDLE_EMULATOR_GPU"
     return 0
   fi
-  if [[ -z ${DISPLAY:-} || -e /proc/driver/nvidia/version || $(state_get emu_gpu_fallback) == 1 ]]; then
+  if [[ (${EMU_WINDOW:-} == 1 && -z ${DISPLAY:-}) || -e /proc/driver/nvidia/version ||
+    $(state_get emu_gpu_fallback) == 1 ]]; then
     echo swiftshader_indirect
     return 0
   fi
@@ -418,13 +419,32 @@ emu_prune() {
   done
 }
 
+# By default `-gpu host` draws OpenGL through GLX, i.e. through the X server (Xwayland on Wayland)
+# even with -no-window, and when the X server can't hand over the GPU (Mesa: "DRI3 error: Could
+# not get DRI3 device") Mesa silently falls back to llvmpipe, CPU rendering. Seen on an AMD laptop
+# on Hyprland, 2 of 11 launches. Instead: EGL, through the emulator's own ANGLE on Vulkan (the
+# Vulkan driver -gpu host needs anyway), which talks to /dev/dri directly. ANGLE would pick its
+# OpenGL backend, over X11 again, whenever DISPLAY is set: hence ANGLE_DEFAULT_PLATFORM.
+# Headless only: the emulator's own window (sign-in fallback) keeps the default.
+emu_gl_env() { # $1 = gpu mode, rest = window flags; prints VAR=value words for `env`
+  local gpu=$1
+  shift
+  [[ $gpu == host && " $* " == *" -no-window "* && ${KINDLE_EMULATOR_GLX:-0} != 1 ]] || return 0
+  printf '%s\n' ANDROID_EGL_ON_EGL=1 ANGLE_DEFAULT_PLATFORM=vulkan
+}
+# What the emulator actually renders with, from its log ("" until the renderer has started), e.g.
+# "ANGLE (AMD, Vulkan 1.4.354 (AMD Radeon Graphics (RADV RENOIR) ...))". $1 = emulator.log
+emu_renderer() {
+  sed -n 's/.*Graphics Adapter Android Emulator OpenGL ES Translator (\(.*\))$/\1/p' "$1" 2>/dev/null | tail -n1
+}
 _emu_launch() { # $1 = gpu mode, $2 = ram_mb, $3 = log, rest = window flags
-  local gpu=$1 ram_mb=$2 log=$3 audio=(-no-audio)
+  local gpu=$1 ram_mb=$2 log=$3 audio=(-no-audio) glenv
   shift 3
   [[ ${KINDLE_AUDIO:-0} != 1 ]] || audio=()
+  mapfile -t glenv < <(emu_gl_env "$gpu" "$@")
   # `-qemu -m` must come last: Android 15's emulator wrapper otherwise bumps guest RAM back up to
   # 2560 MB even when `-memory` and `hw.ramSize` are lower.
-  emu_env setsid -f "$EMU_SDK/emulator/emulator" -avd "$EMU_AVD" -memory "$ram_mb" "$@" "${audio[@]}" \
+  emu_env "${glenv[@]}" setsid -f "$EMU_SDK/emulator/emulator" -avd "$EMU_AVD" -memory "$ram_mb" "$@" "${audio[@]}" \
     -no-snapshot -no-boot-anim -no-metrics -crash-report-mode never -no-nested-warnings \
     -no-location-ui -no-sim -no-passive-gps -netfast -skip-adb-auth \
     -ports "$EMU_CONSOLE_PORT,$((EMU_CONSOLE_PORT + 1))" -gpu "$gpu" \
@@ -504,6 +524,12 @@ emu_start() { # $1 = seconds to wait for the boot; EMU_WINDOW=1 shows the emulat
     fi
     sleep 0.3
   done
+  # Asked for the GPU but got a CPU renderer: Kindle works, just slower and hotter. Say so where
+  # --diagnostics and bug reports will see it.
+  if [[ $gpu == host && $(emu_renderer "$log") =~ llvmpipe|lavapipe|SwiftShader ]]; then
+    printf '\n[kindle] The GPU was requested, but Android is drawing on the CPU: %s\n\n' \
+      "$(emu_renderer "$log")" >>"$log"
+  fi
   # Android's own screen is never shown (Kindle has its own): keep it tiny, so whatever is drawn
   # there costs next to nothing. Sign-in shows it at full size.
   if [[ ${EMU_WINDOW:-} == 1 ]]; then

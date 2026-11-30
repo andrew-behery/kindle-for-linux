@@ -756,6 +756,8 @@ diagnostics() {
       avd_ram="${avd_ram}MB"
     fi
     emu_info="emulator=$ever, image=$imgver, gpu=$(emu_gpu 2>/dev/null || echo "?"), avd_ram=$avd_ram"
+    emu_info+=", renderer=$(emu_renderer "$STATE_DIR/emulator.log" || true)"
+    [[ $emu_info != *"renderer=" ]] || emu_info+="not started yet"
   fi
 
   printf 'Kindle for Linux %s diagnostics (%s)\n' "$(kfl_version)" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"

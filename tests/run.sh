@@ -73,9 +73,19 @@ assert_eq "display_mode wayland" "wayland" "$(env -u DISPLAY WAYLAND_DISPLAY=way
 assert_eq "display_mode x11" "x11" "$(env -u WAYLAND_DISPLAY DISPLAY=:0 bash -c "source '$ROOT/lib.sh'; display_mode")"
 assert_eq "display_mode none" "none" "$(env -u WAYLAND_DISPLAY -u DISPLAY bash -c "source '$ROOT/lib.sh'; display_mode")"
 
-# Emulator GPU mode: the host renderer draws through GLX, so no X display means SwiftShader
-assert_eq "emu_gpu without an X display is SwiftShader" "swiftshader_indirect" \
-  "$(env -u DISPLAY -u KINDLE_EMULATOR_GPU WAYLAND_DISPLAY=wayland-1 bash -c "source '$ROOT/lib.sh'; emu_gpu")"
+# Emulator GPU mode: the emulator's own window needs an X display (xcb-only Qt + GLX), so without
+# one it's SwiftShader; headless, the host renderer uses EGL (ANGLE on Vulkan) and needs no X.
+assert_eq "emu_gpu for the emulator's own window without an X display is SwiftShader" "swiftshader_indirect" \
+  "$(env -u DISPLAY -u KINDLE_EMULATOR_GPU EMU_WINDOW=1 WAYLAND_DISPLAY=wayland-1 bash -c "source '$ROOT/lib.sh'; emu_gpu")"
+assert_eq "emu_gl_env: headless host GPU uses ANGLE on Vulkan, not GLX" \
+  "ANDROID_EGL_ON_EGL=1 ANGLE_DEFAULT_PLATFORM=vulkan" \
+  "$(bash -c "source '$ROOT/lib.sh'; emu_gl_env host -memory 1792 -no-window" | tr '\n' ' ' | sed 's/ $//')"
+assert_eq "emu_gl_env: nothing for the emulator's own window" "" \
+  "$(bash -c "source '$ROOT/lib.sh'; emu_gl_env host -memory 1792")"
+assert_eq "emu_gl_env: nothing for SwiftShader" "" \
+  "$(bash -c "source '$ROOT/lib.sh'; emu_gl_env swiftshader_indirect -no-window")"
+assert_eq "emu_gl_env: KINDLE_EMULATOR_GLX=1 keeps GLX" "" \
+  "$(KINDLE_EMULATOR_GLX=1 bash -c "source '$ROOT/lib.sh'; emu_gl_env host -no-window")"
 assert_eq "emu_gpu KINDLE_EMULATOR_GPU overrides" "host" \
   "$(env -u DISPLAY KINDLE_EMULATOR_GPU=host bash -c "source '$ROOT/lib.sh'; emu_gpu")"
 emu_log=$TMP/emulator.log
@@ -85,6 +95,13 @@ assert_eq "emu_renderer_failed spots a renderer that never started" "yes" \
 printf '%s\n' 'INFO         | Graphics backend: gfxstream' 'INFO         | boot completed' >"$emu_log"
 assert_eq "emu_renderer_failed passes a working renderer" "no" \
   "$(bash -c "source '$ROOT/lib.sh'; emu_renderer_failed '$emu_log' && echo yes || echo no")"
+assert_eq "emu_renderer is empty before the renderer starts" "" \
+  "$(bash -c "source '$ROOT/lib.sh'; emu_renderer '$emu_log'")"
+printf '%s\n' 'INFO         | Graphics Adapter Vendor Google (Google Inc. (AMD))' \
+  'INFO         | Graphics Adapter Android Emulator OpenGL ES Translator (ANGLE (AMD, Vulkan 1.4.354 (AMD Radeon Graphics (RADV RENOIR) (0x0000164C)), radv-26.2.7))' >"$emu_log"
+assert_eq "emu_renderer reads the renderer in use" \
+  "ANGLE (AMD, Vulkan 1.4.354 (AMD Radeon Graphics (RADV RENOIR) (0x0000164C)), radv-26.2.7)" \
+  "$(bash -c "source '$ROOT/lib.sh'; emu_renderer '$emu_log'")"
 
 # Stub commands (the desktop portal for the color scheme, adb and scrcpy)
 STUB=$TMP/stubs
