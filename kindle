@@ -26,15 +26,7 @@ fail() { # TITLE [BODY]
 }
 # For messages: the command as installed, and the state folder as people would type it.
 CMD=$(state_get command)
-if [[ -z $CMD ]]; then
-  if in_flatpak; then
-    CMD="flatpak run ${FLATPAK_ID:-io.github.andrew_behery.KindleForLinux}"
-  elif [[ $here == "$PKG_DIR" ]]; then
-    CMD=kindle-for-linux
-  else
-    CMD=kindle
-  fi
-fi
+[[ -n $CMD ]] || CMD="flatpak run $APP_ID"
 STATE_DISPLAY=${STATE_DIR/#$HOME/\~}
 
 kfl_version() {
@@ -54,91 +46,33 @@ Usage: $CMD [OPTION]
   --setup [ARGS]    run setup (accepts --check or --apk FILE)
   --verify [--bench] check the install and measure disk, memory, CPU, and open speed
   --diagnostics     print system, install, and recent log details for bug reports
-  --uninstall       remove Kindle for Linux data and Android setup
+  --uninstall       remove Kindle for Linux's Android, Kindle, and downloaded books
   --version         show version
   --help            show this help
 EOF
 }
 
 needs_setup() {
-  [[ -n $(state_get backend) && -n $(state_get command) ]] || return 0
-  if [[ $BACKEND == emulator ]]; then
-    [[ -x $EMU_SDK/emulator/emulator ]] || return 0
-  else
-    command -v waydroid >/dev/null || return 0
-  fi
+  [[ -n $(state_get command) && -x $EMU_SDK/emulator/emulator && -f $EMU_AVD_HOME/$EMU_AVD.avd/config.ini ]] || return 0
   [[ -n $(scrcpy_bin) && -n $(adb_bin) ]] || return 0
   return 1
 }
 
-# Launch a script in a terminal window when started from an app menu (no TTY).
-run_in_terminal() { # cmd [args...]
-  # shellcheck disable=SC2016
-  local wrap='"$1" "${@:2}"; rc=$?; if ((rc)); then printf "\nStopped (exit %d). Press Enter to close..." "$rc"; read -r _; fi'
-  if command -v xdg-terminal-exec >/dev/null; then
-    exec xdg-terminal-exec bash -c "$wrap" _ "$@"
-  elif command -v x-terminal-emulator >/dev/null; then
-    exec x-terminal-emulator -e bash -c "$wrap" _ "$@"
-  elif command -v gnome-terminal >/dev/null; then
-    exec gnome-terminal -- bash -c "$wrap" _ "$@"
-  elif command -v ptyxis >/dev/null; then
-    exec ptyxis -- bash -c "$wrap" _ "$@"
-  elif command -v kgx >/dev/null; then
-    exec kgx -- bash -c "$wrap" _ "$@"
-  elif command -v konsole >/dev/null; then
-    exec konsole -e bash -c "$wrap" _ "$@"
-  elif command -v xfce4-terminal >/dev/null; then
-    exec xfce4-terminal -x bash -c "$wrap" _ "$@"
-  elif command -v foot >/dev/null; then
-    exec foot bash -c "$wrap" _ "$@"
-  elif command -v kitty >/dev/null; then
-    exec kitty bash -c "$wrap" _ "$@"
-  elif command -v alacritty >/dev/null; then
-    exec alacritty -e bash -c "$wrap" _ "$@"
-  elif command -v ghostty >/dev/null; then
-    exec ghostty -e bash -c "$wrap" _ "$@"
-  elif command -v wezterm >/dev/null; then
-    exec wezterm start -- bash -c "$wrap" _ "$@"
-  elif command -v tilix >/dev/null; then
-    exec tilix -e bash -c "$wrap" _ "$@"
-  elif command -v mate-terminal >/dev/null; then
-    exec mate-terminal -x bash -c "$wrap" _ "$@"
-  elif command -v lxterminal >/dev/null; then
-    exec lxterminal -e bash -c "$wrap" _ "$@"
-  elif command -v xterm >/dev/null; then
-    exec xterm -e bash -c "$wrap" _ "$@"
-  fi
-  fail "Kindle needs one-time setup." "Open a terminal and run: $CMD --setup"
-}
-
 run_setup() {
-  [[ -x $here/install.sh ]] || fail "Setup script is missing." "Reinstall kindle-for-linux."
-  if in_flatpak || [[ -t 0 || -t 1 || " $* " == *" --check "* ]]; then
-    exec "$here/install.sh" "$@"
-  else
-    run_in_terminal "$here/install.sh" "$@"
-  fi
+  [[ -x $here/install.sh ]] || fail "Setup script is missing." "Reinstall Kindle for Linux."
+  exec "$here/install.sh" "$@"
 }
 
 # Amazon's sign-in page is marked secure (FLAG_SECURE), and Android blanks such windows out of
 # screen captures, which is what Kindle's window shows. A patched scrcpy server
 # (scrcpy-server/secure-display.patch) makes the virtual screen secure, so the page shows in
-# Kindle's own window. That takes Android's system user (on the emulator via `adb root`; on
-# Waydroid, where adbd refuses `adb root`, via an init service installed in Waydroid's overlay),
-# and as the system user Android doesn't share its clipboard; so this "sign-in mode" is used only
+# Kindle's own window. That takes Android's system user (via `adb root`), and as the system user Android doesn't share its clipboard; so this "sign-in mode" is used only
 # until you're signed in, with paste typed in as keystrokes (--legacy-paste). Then Kindle reopens
 # in normal mode.
 SECURE_SERVER=$here/scrcpy-server/scrcpy-server-secure
 [[ -f $SECURE_SERVER ]] || SECURE_SERVER=$SCRCPY_DIR/scrcpy-server-secure
-adb_system_bin() {
-  if [[ -x $here/scrcpy-server/adb-system ]]; then
-    echo "$here/scrcpy-server/adb-system"
-  elif [[ -x $here/adb-system ]]; then
-    echo "$here/adb-system"
-  fi
-}
 
-# Get root inside Android (adb root) and print the serial to use from then on (emulator backend).
+# Get root inside Android (adb root) and print the serial to use from then on.
 android_root() { # $1 = serial
   local s=$1
   if [[ $(kfl_adb -s "$s" shell id -u 2>/dev/null | tr -d '\r') == 0 ]]; then
@@ -156,7 +90,7 @@ android_root() { # $1 = serial
 # Get Kindle to Amazon's sign-in page on Android's own (never shown) screen, where its controls
 # can be found by their text; Kindle's window then brings it over. 0 = on the page, 1 = no "Sign
 # In with Amazon" anywhere (already signed in), 2 = sign-in mode isn't possible here.
-# Sets `serial` (elevated on the emulator) and `sign_in_size` to the window screen's size.
+# Sets `serial` (elevated) and `sign_in_size` to the window screen's size.
 #
 # Android recreates a screen whose size or density changes, and a sign-in screen recreated midway
 # fails: Amazon then rejects the device registration ("InvalidValue"). So the page is opened at
@@ -166,14 +100,7 @@ prepare_sign_in() { # $1 = density
   local sbin
   sbin=$(scrcpy_bin)
   [[ -f $SECURE_SERVER && ( $sbin == "$SCRCPY_DIR/scrcpy" || $("$sbin" --version 2>/dev/null | awk 'NR == 1 { print $2 }') == 5.0.1 ) ]] || return 2
-  if [[ $BACKEND == emulator ]]; then
-    serial=$(android_root "$serial") || return 2
-  else
-    [[ -n $(adb_system_bin) ]] || return 2
-    kfl_adb -s "$serial" shell \
-      'test -x /system/bin/kfl-scrcpy-server -a -f /system/etc/init/kfl-scrcpy.rc -a -f /system/framework/kfl-scrcpy-server.jar' \
-      >/dev/null 2>&1 || return 2
-  fi
+  serial=$(android_root "$serial") || return 2
   local launch rc=0
   # Even height: Android 15's VP8 encoder shifts the colors of odd-height pictures (see
   # constrainFlex in scrcpy-server/secure-display.patch).
@@ -186,7 +113,7 @@ prepare_sign_in() { # $1 = density
   kfl_adb -s "$serial" logcat -c >/dev/null 2>&1 || true # watch_sign_in reads what follows
   launch=$(kfl_adb -s "$serial" shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$KINDLE_PKG" | tr -d '\r' | tail -n1)
   kfl_adb -s "$serial" shell am start --display 0 -n "$launch" >/dev/null 2>&1 || true
-  open_sign_in_page "$serial" "$BACKEND" || rc=1
+  open_sign_in_page "$serial" || rc=1
   return $rc
 }
 
@@ -218,17 +145,13 @@ set_display0_density() { # $1 = serial, $2 = density, [$3 = force-stop Kindle if
 
 # Android's own screen back to how it's kept outside sign-in.
 restore_main_screen() { # [$1 = keep-density]
-  if [[ $BACKEND == emulator ]]; then
-    kfl_adb -s "$serial" shell wm size 160x100 >/dev/null 2>&1 || true
-    # Drop root from sign-in mode so normal mode runs scrcpy's server as shell (uid 2000),
-    # preserving Android clipboard sync.
-    if [[ $(kfl_adb -s "$serial" shell id -u 2>/dev/null | tr -d '\r') == 0 ]]; then
-      kfl_adb -s "$serial" unroot >/dev/null 2>&1 || true
-      sleep 1
-      serial=$(android_connect 15) || true
-    fi
-  else
-    kfl_adb -s "$serial" shell wm size reset >/dev/null 2>&1 || true
+  kfl_adb -s "$serial" shell wm size 160x100 >/dev/null 2>&1 || true
+  # Drop root from sign-in mode so normal mode runs scrcpy's server as shell (uid 2000),
+  # preserving Android clipboard sync.
+  if [[ $(kfl_adb -s "$serial" shell id -u 2>/dev/null | tr -d '\r') == 0 ]]; then
+    kfl_adb -s "$serial" unroot >/dev/null 2>&1 || true
+    sleep 1
+    serial=$(android_connect 15) || true
   fi
   if [[ ${1:-} != keep-density ]]; then
     kfl_adb -s "$serial" shell wm density reset >/dev/null 2>&1 || true
@@ -330,7 +253,7 @@ watch_sign_in() { # $1 = scrcpy pid
       done
       ((retry)) && continue
       kfl_adb -s "$serial" shell sync >/dev/null 2>&1 || true
-      state_set "signed_in_$BACKEND" 1
+      state_set signed_in_emulator 1
       echo normal >"$STATE_DIR/reopen"
       kill "$1" 2>/dev/null || true
       return
@@ -341,7 +264,7 @@ watch_sign_in() { # $1 = scrcpy pid
 
 open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sign-in
   mkdir -p "$STATE_DIR"
-  local log=$STATE_DIR/window.log rc=0 density=0 scale="" big=() mode=normal dmode sbin abin
+  local log=$STATE_DIR/window.log rc=0 density=0 mode=normal sbin abin
   serial="" sign_in_size=""
   # One Kindle window at a time: a second one would open a second virtual screen. Waiting a few
   # seconds lets a window that is just closing finish.
@@ -356,53 +279,28 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
     FROZEN) android_wake FROZEN ;;
   esac
   if ! serial=$(android_connect 15); then
-    # Android is up but unreachable: after its core restarts (a crash), Waydroid's Android can
-    # come back without its network. A fresh start fixes that.
+    # Android is up but unreachable (e.g. its core restarted after a crash). A fresh start fixes that.
     notify "Restarting Kindle…" "Android stopped responding, so Kindle is starting it again."
     stop_android
     start_android 240 || fail "Kindle couldn't restart Android." "Details are in $STATE_DISPLAY."
     serial=$(android_connect 60) || fail "Kindle can't reach Android." "Run \"$CMD --stop\", then open Kindle again."
   fi
   ensure_emulator_trimmed "$serial"
-  hide_waydroid_entry
   # Light or dark like the desktop (also followed live while the window is open, below).
   match_color_scheme "$serial"
 
   # Kindle's screen density: Android's standard 160 × the display's scale factor, so one Android
-  # dp is one desktop pixel. (Kindle switches to its phone layout when the window is under 600 dp
-  # tall; a larger density would push ordinary tiles there.) Waydroid derives 180 × scale from
-  # the compositor: an override set with `wm density` wins. The emulator can't see the desktop,
-  # so the scale is asked of the compositor (in the Flatpak on Hyprland, measured by the Flatpak
-  # app, see kfl-flatpak-app.py). Kindle's window is in real pixels (see display_real_pixels), so
-  # it's drawn 1:1, sharp; with KINDLE_REAL_PIXELS=0 it stays in logical pixels at 160 instead
-  # (right size on any display, less sharp on scaled screens). KINDLE_DENSITY overrides either way.
-  local owned_density="" cur_d=0 over_d=0 phys_d=0
-  dmode=$(display_mode)
-  owned_density=$(state_get display0_density)
-  if [[ $BACKEND == emulator || $dmode == x11 ]]; then
-    scale=$(display_scale || true)
-    [[ $dmode != wayland || $(display_real_pixels) == 1 ]] || scale=""
-    density=$(density_for_scale "$scale")
-  else
-    scale=waydroid
-    read -r cur_d over_d phys_d <<<"$(display0_density_info "$serial")"
-    # Ignore an Override that this launcher set itself, so compositor scale changes and
-    # `--density reset` still follow Physical density while keeping manual `wm density` overrides.
-    if ((over_d > 0)) && [[ $over_d != "$owned_density" ]]; then
-      density=$over_d
-    elif ((phys_d > 0)); then
-      density=$(((phys_d * 160 + 90) / 180))
-    fi
-  fi
-  [[ $density =~ ^[0-9]+$ && $density -gt 0 ]] || density=160
-  local saved_density
+  # dp is one desktop pixel, drawn 1:1 in the window's real pixels (see density_for_scale).
+  # (Kindle switches to its phone layout when the window is under 600 dp tall; a larger density
+  # would push ordinary tiles there.) The emulator can't see the desktop, so the scale comes from
+  # the Flatpak app (KINDLE_DISPLAY_SCALE). `--density` (saved) and KINDLE_DENSITY override it.
+  local cur_d=0 saved_density
+  density=$(density_for_scale "$(display_scale || true)")
   saved_density=$(state_get density)
   [[ $saved_density =~ ^[0-9]+$ && $saved_density -gt 0 ]] && density=$saved_density
   [[ ${KINDLE_DENSITY:-} =~ ^[0-9]+$ && ${KINDLE_DENSITY:-0} -gt 0 ]] && density=$KINDLE_DENSITY # bigger = larger text and buttons
-  # Sized in real pixels, so on a scaled display Android draws at full resolution (sharp text).
-  [[ -z $scale || $dmode == x11 ]] || big=(SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY=1)
 
-  if [[ $1 == sign-in || $(state_get "signed_in_$BACKEND") != 1 ]]; then
+  if [[ $1 == sign-in || $(state_get signed_in_emulator) != 1 ]]; then
     local prep=0
     notify "Opening Amazon's sign-in page…"
     prepare_sign_in "$density" || prep=$?
@@ -410,7 +308,7 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
     case $prep in
       0) mode=sign-in ;;
       1)
-        state_set "signed_in_$BACKEND" 1 # nothing to sign in to: already signed in
+        state_set signed_in_emulator 1 # nothing to sign in to: already signed in
         restore_main_screen keep-density
         [[ $1 != sign-in ]] || notify "You're already signed in to Amazon."
         ;;
@@ -473,13 +371,7 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
       # clipboard sync on (otherwise it reaches Android as is).
       screen=(--new-display="$sign_in_size/$density")
       extra=(--legacy-paste)
-      if [[ $BACKEND == waydroid ]]; then
-        adb_env=(HOME="$ADB_HOME" ADB="$(adb_system_bin)" REAL_ADB="$abin")
-        extra+=(--no-cleanup)
-        notify "Sign in to Amazon" "Click \"Sign In with Amazon\", then sign in. Once you're signed in, Kindle opens your library."
-      else
-        notify "Sign in to Amazon" "Once you're signed in, Kindle opens your library."
-      fi
+      notify "Sign in to Amazon" "Once you're signed in, Kindle opens your library."
     else
       set_display0_density "$serial" "$density" 1 "$cur_d"
       cur_d=$density
@@ -493,9 +385,9 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
       fi
       screen=(--new-display=/"$density" --flex-display)
     fi
-    # Android 15 (and Waydroid's fixed sign-in screen) would reserve a strip for system bars;
-    # Kindle has its own back buttons (and the mouse's back button is Back).
-    [[ $BACKEND != emulator && $mode != sign-in ]] || extra+=(--no-vd-system-decorations)
+    # Android 15 would reserve a strip for system bars; Kindle has its own back buttons (and the
+    # mouse's back button is Back).
+    extra+=(--no-vd-system-decorations)
     # Desktop mouse buttons (scrcpy's defaults are made for phones: middle-click is Home, which leaves
     # Kindle and closes its window; the side buttons open recent apps and the notification shade):
     # right-click goes to our server, which makes it a press and hold where the pointer is (Kindle's
@@ -536,7 +428,7 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
     # stdbuf: scrcpy writes its log line by line (to a file it would hold lines back until exit).
     # No hover events or mipmaps: Kindle has no use for the one, and the picture is never scaled
     # down, so the other is wasted work.
-    env "${adb_env[@]}" "${server[@]}" SDL_APP_ID="$WINDOW_ID" SCRCPY_ICON_PATH="$KINDLE_ICON" "${big[@]}" \
+    env "${adb_env[@]}" "${server[@]}" SDL_APP_ID="$WINDOW_ID" SCRCPY_ICON_PATH="$KINDLE_ICON" \
       stdbuf -oL -eL "$sbin" --serial="$serial" "${screen[@]}" \
       --start-app="$KINDLE_PKG" --window-title=Kindle --no-audio --no-mouse-hover --no-mipmaps "${extra[@]}" \
       >>"$log" 2>&1 </dev/null 9>&- &
@@ -565,10 +457,6 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
       notify "Signed in" "Opening your library…"
       continue
     elif [[ $reopen == sign-in ]]; then
-      if [[ $BACKEND == waydroid && $dmode == x11 ]]; then
-        restore_main_screen
-        fail "Amazon didn't finish signing you in." "Run \"$CMD --sign-in\" to try again."
-      fi
       # Amazon rejected registration inside the virtual screen (e.g. AuthPortalUIActivity was
       # recreated); fall back to Android's own screen directly instead of looping.
       notify "Amazon didn't finish signing you in" "Opening Amazon's sign-in page in Android's window instead."
@@ -609,10 +497,7 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
 # Take Kindle to Amazon's sign-in page: its "More" tab, then "Sign In with Amazon". They're found
 # by their text in Android's description of the screen (uiautomator), so this works whatever the
 # screen's size and layout. 1 if they don't turn up (e.g. already signed in).
-# On Waydroid ($2 = waydroid), stop once "Sign In with Amazon" is visible rather than opening
-# AuthPortalUIActivity on display 0: moving AuthPortalUIActivity between displays on Android 13
-# recreates it, which makes Amazon reject device registration.
-open_sign_in_page() { # $1 = serial, [$2 = backend]
+open_sign_in_page() { # $1 = serial
   local i found
   for i in $(seq 1 12); do
     if kfl_adb -s "$1" shell dumpsys activity activities 2>/dev/null | grep topResumedActivity | grep -q AuthPortalUIActivity; then
@@ -636,7 +521,6 @@ for name, want in (("signin", lambda l: l.startswith("sign in with amazon")), ("
 ' 2>/dev/null || true)
     case $found in
       signin\ *)
-        [[ ${2:-} != waydroid ]] || return 0
         local x y
         read -r _ x y <<<"$found"
         kfl_adb -s "$1" shell input tap "$x" "$y" >/dev/null 2>&1
@@ -654,43 +538,27 @@ for name, want in (("signin", lambda l: l.startswith("sign in with amazon")), ("
 
 # Amazon's sign-in page is marked secure (FLAG_SECURE): Android blanks such windows out of screen
 # captures, and Kindle's usual window is one (scrcpy). So signing in happens in a window that
-# shows Android's own screen directly: the emulator's own window, or Waydroid's full interface.
-# Fallback when Kindle's window can't show the sign-in page (see above).
+# shows Android's own screen directly: the emulator's own window. Fallback when Kindle's window
+# can't show the sign-in page (see above).
 sign_in_window() {
   mkdir -p "$STATE_DIR"
-  if [[ $BACKEND == waydroid && $(display_mode) == x11 ]]; then
-    # On X11 Waydroid runs inside a hidden headless cage, so waydroid show-full-ui isn't visible.
-    fail "Amazon sign-in needs Kindle's sign-in service on X11." "Run \"$CMD --setup\", then \"$CMD --sign-in\"."
-  fi
   local serial launch
   exec 9>"$STATE_DIR/window.lock"
   flock -w 5 9 || fail "Kindle is already open." "Close its window first, then sign in."
   notify "Opening Amazon's sign-in page…" "It opens in a separate window."
-  if [[ $BACKEND == emulator ]]; then
-    if ! emu_windowed; then
-      stop_android
-      EMU_WINDOW=1 start_android 240 || fail "Kindle couldn't start Android." "Details are in $STATE_DISPLAY."
-    fi
-    trap 'stop_android || true' EXIT
-    trap 'exit 143' TERM HUP
-    trap 'exit 130' INT
-  else
-    case $(android_state) in
-      STOPPED) start_android 240 || fail "Kindle couldn't start Android." "Details are in $STATE_DISPLAY." ;;
-      FROZEN) android_wake FROZEN ;;
-    esac
+  if ! emu_windowed; then
+    stop_android
+    EMU_WINDOW=1 start_android 240 || fail "Kindle couldn't start Android." "Details are in $STATE_DISPLAY."
   fi
+  trap 'stop_android || true' EXIT
+  trap 'exit 143' TERM HUP
+  trap 'exit 130' INT
   if ! serial=$(android_connect 20); then
     notify "Restarting Kindle…" "Android stopped responding, so Kindle is starting it again."
     stop_android
-    if [[ $BACKEND == emulator ]]; then
-      EMU_WINDOW=1 start_android 240 || fail "Kindle couldn't restart Android." "Details are in $STATE_DISPLAY."
-    else
-      start_android 240 || fail "Kindle couldn't restart Android." "Details are in $STATE_DISPLAY."
-    fi
+    EMU_WINDOW=1 start_android 240 || fail "Kindle couldn't restart Android." "Details are in $STATE_DISPLAY."
     serial=$(android_connect 60) || fail "Kindle can't reach Android." "Run \"$CMD --stop\", then \"$CMD --sign-in\"."
   fi
-  [[ $BACKEND != waydroid ]] || setsid -f waydroid show-full-ui >/dev/null 2>&1 </dev/null 9>&-
   ensure_emulator_trimmed "$serial"
   kfl_adb -s "$serial" shell wm density reset >/dev/null 2>&1 || true
   state_set display0_density ""
@@ -706,11 +574,11 @@ sign_in_window() {
     echo "Sign in to Amazon in the Android window (More → Sign In with Amazon)."
   fi
   # Wait for the sign-in: Amazon's page (AuthPortalUIActivity) comes up, and once it's gone again
-  # with Kindle back in front and registration settled, the sign-in is done. On the emulator,
-  # closing its window also ends this. Gives up after 30 minutes.
+  # with Kindle back in front and registration settled, the sign-in is done. Closing the
+  # emulator's window also ends this. Gives up after 30 minutes.
   local seen=0 signed_in=0 top i retry reg_err deadline=$((SECONDS + 1800))
   while ((SECONDS < deadline)); do
-    if [[ $BACKEND == emulator && -z $(emu_pid) ]]; then break; fi
+    [[ -n $(emu_pid) ]] || break
     top=$(kfl_adb -s "$serial" shell dumpsys activity activities 2>/dev/null | grep topResumedActivity || true)
     if [[ $top == *AuthPortalUIActivity* ]]; then
       seen=1
@@ -736,7 +604,7 @@ sign_in_window() {
       fi
       ((retry)) && continue
       kfl_adb -s "$serial" shell sync >/dev/null 2>&1 || true
-      state_set "signed_in_$BACKEND" 1
+      state_set signed_in_emulator 1
       signed_in=1
       notify "Signed in" "Opening your library…"
       break
@@ -744,18 +612,10 @@ sign_in_window() {
     sleep 2
   done
   trap - EXIT TERM HUP INT
-  if [[ $BACKEND == emulator ]]; then
-    stop_android # its window closes; Kindle's usual window starts it again without one
-  elif ((signed_in)); then
-    notify "Signed in" "You can close the Android window now."
-  fi
+  stop_android # its window closes; Kindle's usual window starts it again without one
   exec 9>&-
   if ((signed_in)); then
-    if in_flatpak; then
-      exec "$here/kindle"
-    else
-      setsid -f "$here/kindle" >/dev/null 2>&1 </dev/null
-    fi
+    exec "$here/kindle"
   fi
 }
 
@@ -768,25 +628,24 @@ diagnostics() {
   }
 
   local distro="unknown"
-  if [[ -r /etc/os-release ]]; then
+  if [[ -r /run/host/os-release || -r /etc/os-release ]]; then
     distro=$(
-      # shellcheck disable=SC1091
-      . /etc/os-release
-      printf '%s (id=%s, like=%s, version=%s, codename=%s)' \
-        "${PRETTY_NAME:-unknown}" "${ID:-?}" "${ID_LIKE:-none}" "${VERSION_ID:-none}" \
-        "${UBUNTU_CODENAME:-${DEBIAN_CODENAME:-${VERSION_CODENAME:-none}}}"
+      # The host's release (Flatpak mounts it at /run/host), not the runtime's.
+      f=/run/host/os-release
+      [[ -r $f ]] || f=/etc/os-release
+      # shellcheck disable=SC1090
+      . "$f"
+      printf '%s (id=%s, like=%s, version=%s)' "${PRETTY_NAME:-unknown}" "${ID:-?}" "${ID_LIKE:-none}" "${VERSION_ID:-none}"
     )
   fi
 
-  local vm="no"
+  local vm="no" flatpak_str="no"
   if command -v systemd-detect-virt >/dev/null; then
     vm=$(systemd-detect-virt -v 2>/dev/null || true)
     [[ -n $vm && $vm != none ]] || vm="no"
   elif in_vm; then
     vm="yes"
   fi
-  local ostree="no" flatpak_str="no"
-  [[ ! -e /run/ostree-booted ]] || ostree="yes"
   if in_flatpak; then flatpak_str="yes (${FLATPAK_ID:-unknown})"; fi
 
   local cpu_vendor="" cpu_model="" cores="?"
@@ -805,27 +664,16 @@ diagnostics() {
     ' /proc/meminfo)
   fi
 
-  local disk_root="unknown" disk_data="unknown" data_probe=$DATA_HOME
-  disk_root=$(df -hP / 2>/dev/null | awk 'NR == 2 { printf "%s free / %s (%s used)", $4, $2, $5 }' || echo "unknown")
+  local disk_data="unknown" data_probe=$DATA_HOME
   while [[ ! -e $data_probe && $data_probe != / && $data_probe == */* ]]; do
     data_probe=${data_probe%/*}
     [[ -n $data_probe ]] || data_probe=/
   done
   disk_data=$(df -hP "${data_probe:-/}" 2>/dev/null | awk 'NR == 2 { printf "%s free / %s (%s used)", $4, $2, $5 }' || echo "unknown")
 
-  local gpus wd_gpu nv_ver="none" binder="no" kvm="missing"
+  local gpus nv_ver="none" kvm="missing"
   gpus=$(gpu_drivers_list || true)
-  wd_gpu=$(waydroid_gpu_driver || true)
-  if [[ $wd_gpu == virtio_gpu ]]; then
-    local v3d="no" vvk="no"
-    virtio_has_3d && v3d="yes"
-    virtio_has_vulkan && vvk="yes"
-    wd_gpu="virtio_gpu (virgl=$v3d, vulkan=$vvk)"
-  fi
   [[ ! -r /proc/driver/nvidia/version ]] || nv_ver=$(head -n1 /proc/driver/nvidia/version 2>/dev/null || echo "present")
-  if grep -qw binder /proc/filesystems 2>/dev/null || { command -v modinfo >/dev/null && modinfo binder_linux >/dev/null 2>&1; }; then
-    binder="yes"
-  fi
   if [[ -e /dev/kvm ]]; then
     local kvm_mode kvm_rw="no"
     kvm_mode=$(stat -c '%A %U:%G' /dev/kvm 2>/dev/null || echo "present")
@@ -833,38 +681,12 @@ diagnostics() {
     kvm="present ($kvm_mode, rw=$kvm_rw)"
   fi
 
-  local dmode dscale wpix cscheme pm="none" fw_ufw="n/a" fw_fwd="n/a" selinux="not present" apparmor="not present" candidate
+  local dmode dscale cscheme
   dmode=$(display_mode)
   dscale=$(display_scale 2>/dev/null || true)
-  wpix=real
-  [[ $dmode != wayland || $(display_real_pixels 2>/dev/null) != 0 ]] || wpix="logical (KINDLE_REAL_PIXELS=0: density 160, scaled up by the compositor)"
   cscheme=$(desktop_color_scheme 2>/dev/null || true)
-  for candidate in pacman apt-get dnf zypper; do
-    if command -v "$candidate" >/dev/null; then
-      pm=$candidate
-      break
-    fi
-  done
-  if command -v systemctl >/dev/null && [[ -d /run/systemd/system ]]; then
-    if command -v ufw >/dev/null; then
-      fw_ufw=$(systemctl is-active ufw 2>/dev/null || true)
-      [[ -n $fw_ufw ]] || fw_ufw="inactive"
-    fi
-    if command -v firewall-cmd >/dev/null; then
-      fw_fwd=$(systemctl is-active firewalld 2>/dev/null || true)
-      [[ -n $fw_fwd ]] || fw_fwd="inactive"
-    fi
-  fi
-  if command -v getenforce >/dev/null; then
-    selinux=$(getenforce 2>/dev/null || echo "unknown")
-  elif [[ -r /sys/fs/selinux/enforce ]]; then
-    if [[ $(</sys/fs/selinux/enforce) == 1 ]]; then selinux="Enforcing"; else selinux="Permissive"; fi
-  fi
-  if [[ -r /sys/module/apparmor/parameters/enabled ]]; then
-    if [[ $(</sys/module/apparmor/parameters/enabled) == Y ]]; then apparmor="enabled"; else apparmor="disabled"; fi
-  fi
 
-  local setup_needed="no" astate="not set up" sbin abin sver="missing" aver="missing" wd_info="not installed" cage_info="not installed" emu_info="not installed"
+  local setup_needed="no" astate="not set up" sbin abin sver="missing" aver="missing" emu_info="not installed"
   if needs_setup; then
     setup_needed="yes"
   else
@@ -880,29 +702,7 @@ diagnostics() {
     aver=$("$abin" --version 2>/dev/null | head -n1 || echo "present")
     aver="$aver ($(_diag_redact "$abin"))"
   fi
-  if command -v waydroid >/dev/null; then
-    local wver wsvc="n/a" wimg="unknown" wbridge="none"
-    wver=$(waydroid --version 2>/dev/null | head -n1 || echo "installed")
-    if command -v systemctl >/dev/null && [[ -d /run/systemd/system ]]; then
-      wsvc=$(systemctl is-active waydroid-container.service 2>/dev/null || true)
-      [[ -n $wsvc ]] || wsvc="inactive"
-    fi
-    if [[ -r $WAYDROID_CFG ]]; then
-      wimg=$(sed -n 's/^images_path = //p' "$WAYDROID_CFG" 2>/dev/null || true)
-      wbridge=$(sed -n 's/^ro.dalvik.vm.native.bridge = //p' "$WAYDROID_CFG" 2>/dev/null || true)
-      [[ -n $wimg ]] || wimg="default"
-      [[ -n $wbridge ]] || wbridge="none"
-    elif [[ -e $WAYDROID_CFG ]]; then
-      wimg="(unreadable without root)"
-    else
-      wimg="(not initialized)"
-    fi
-    wd_info="$wver (service=$wsvc, images=$wimg, arm=$wbridge)"
-  fi
-  if command -v cage >/dev/null; then
-    cage_info=$(command -v cage)
-  fi
-  if [[ -d $EMU_SDK/emulator || $BACKEND == emulator ]]; then
+  if [[ -d $EMU_SDK/emulator ]]; then
     local ever imgver avd_ram="none"
     ever=$(cat "$EMU_SDK/emulator/kindle-for-linux.version" 2>/dev/null || echo "missing")
     imgver=$(cat "$EMU_SDK"/system-images/*/*/*/kindle-for-linux.version 2>/dev/null | head -n1 || true)
@@ -918,39 +718,26 @@ diagnostics() {
   printf '\n[System]\n'
   printf 'distro:         %s\n' "$distro"
   printf 'kernel:         %s (%s)\n' "$(uname -sr)" "$(uname -m)"
-  printf 'vm:             %s (ostree=%s, flatpak=%s)\n' "$vm" "$ostree" "$flatpak_str"
+  printf 'vm:             %s (flatpak=%s)\n' "$vm" "$flatpak_str"
   printf 'cpu:            %s%s (%s cores)\n' "${cpu_vendor:+$cpu_vendor — }" "${cpu_model:-unknown}" "$cores"
   printf 'memory:         %s\n' "$mem"
-  printf 'disk_root:      %s\n' "$disk_root"
   printf 'disk_data:      %s\n' "$disk_data"
 
   printf '\n[Graphics & Virtualization]\n'
   printf 'drm_drivers:    %s\n' "${gpus:-none}"
-  printf 'waydroid_gpu:   %s\n' "${wd_gpu:-none}"
   printf 'nvidia_driver:  %s\n' "$nv_ver"
-  printf 'binder:         %s\n' "$binder"
   printf 'kvm:            %s\n' "$kvm"
 
-  printf '\n[Desktop & Security]\n'
+  printf '\n[Desktop]\n'
   printf 'display_mode:   %s (session=%s, desktop=%s)\n' "$dmode" "${XDG_SESSION_TYPE:-unset}" "${XDG_CURRENT_DESKTOP:-unset}"
   printf 'display_scale:  %s\n' "${dscale:-unknown}"
-  printf 'window_pixels:  %s\n' "$wpix"
   printf 'color_scheme:   %s\n' "${cscheme:-unknown}"
-  printf 'pkg_manager:    %s\n' "$pm"
-  printf 'firewall:       ufw=%s, firewalld=%s\n' "$fw_ufw" "$fw_fwd"
-  printf 'selinux:        %s\n' "$selinux"
-  printf 'apparmor:       %s\n' "$apparmor"
 
-  local pkg_flag
-  pkg_flag=$(state_get packaged)
   printf '\n[Install & State]\n'
-  printf 'install_dir:    %s (packaged=%s, cmd=%s)\n' "$(_diag_redact "$here")" "${pkg_flag:-0}" "$CMD"
-  printf 'backend:        %s (KINDLE_BACKEND=%s, needs_setup=%s)\n' "$BACKEND" "${KINDLE_BACKEND:-unset}" "$setup_needed"
+  printf 'install_dir:    %s (cmd=%s, needs_setup=%s)\n' "$(_diag_redact "$here")" "$CMD" "$setup_needed"
   printf 'android_state:  %s\n' "$astate"
   printf 'scrcpy:         %s\n' "$sver"
   printf 'adb:            %s\n' "$aver"
-  printf 'waydroid:       %s\n' "$wd_info"
-  printf 'cage:           %s\n' "$cage_info"
   printf 'emulator:       %s\n' "$emu_info"
   local line
   if [[ -r $STATE_FILE ]]; then
@@ -963,7 +750,7 @@ diagnostics() {
   fi
 
   local logf has_logs=0
-  for logf in "$STATE_DIR/install.log" "$STATE_DIR/window.log" "$STATE_DIR/session.log" "$STATE_DIR/emulator.log"; do
+  for logf in "$STATE_DIR/install.log" "$STATE_DIR/window.log" "$STATE_DIR/emulator.log"; do
     [[ -r $logf && -s $logf ]] || continue
     if ((!has_logs)); then
       printf '\n[Recent logs]\n'
@@ -1019,7 +806,7 @@ case ${1:-} in
     fi
     ;;
   --stop)
-    [[ -n $(state_get backend) ]] || exit 0
+    [[ -d $EMU_SDK/emulator ]] || exit 0
     stop_android
     kfl_adb kill-server >/dev/null 2>&1 || true
     ;;
@@ -1027,15 +814,12 @@ case ${1:-} in
     if needs_setup; then
       printf 'Not set up yet. Run "%s --setup" to install Android and Kindle.\n' "$CMD"
     else
-      printf 'Android (%s): %s\n' "$BACKEND" "$(android_state)"
+      printf 'Android: %s\n' "$(android_state)"
     fi
     ;;
   "")
     [[ $(display_mode) != none ]] || die "Run this from inside your desktop session."
     if needs_setup; then run_setup; fi
-    if [[ $BACKEND == waydroid && $(display_mode) == x11 ]]; then
-      command -v cage >/dev/null || fail "Kindle isn't fully installed." "cage, needed on X11 desktops, is missing. Run \"$CMD --setup\"."
-    fi
     open_kindle auto
     ;;
   *) die "unknown option: $1 (try --help)" ;;

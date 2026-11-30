@@ -91,9 +91,8 @@ modules:
       - install -Dm 644 VERSION LICENSE README.md lib.sh apkcert.py apkicon.py getkindle.py /app/share/kindle-for-linux/
       - chmod 755 /app/share/kindle-for-linux/apkcert.py /app/share/kindle-for-linux/getkindle.py
 
-      # Patched scrcpy server (secure display for in-window Amazon sign-in + desktop input)
-      - install -Dm 644 scrcpy-server/scrcpy-server-secure scrcpy-server/kfl-scrcpy.rc /app/share/kindle-for-linux/scrcpy-server/
-      - install -Dm 755 scrcpy-server/adb-system scrcpy-server/kfl-scrcpy-server /app/share/kindle-for-linux/scrcpy-server/
+      # Patched scrcpy server (secure display for in-window Amazon sign-in, desktop input, even heights)
+      - install -Dm 644 scrcpy-server/scrcpy-server-secure -t /app/share/kindle-for-linux/scrcpy-server/
       - install -Dm 644 scrcpy-server/scrcpy-server-secure /app/lib/kindle-for-linux/scrcpy/scrcpy-server-secure
 
       # Flatpak single-instance controller + portal notify-send shim

@@ -86,120 +86,14 @@ printf '%s\n' 'INFO         | Graphics backend: gfxstream' 'INFO         | boot 
 assert_eq "emu_renderer_failed passes a working renderer" "no" \
   "$(bash -c "source '$ROOT/lib.sh'; emu_renderer_failed '$emu_log' && echo yes || echo no")"
 
-# json_monitor_scale across Hyprland, Sway, KDE, wlr-randr
-hypr_json='[{"name":"DP-1","focused":false,"scale":1.00},{"name":"HDMI-A-1","focused":true,"scale":1.50}]'
-assert_eq "json_monitor_scale Hyprland focused" "1.50" \
-  "$(printf '%s\n' "$hypr_json" | json_monitor_scale 1 '' '"focused"[[:space:]]*:[[:space:]]*true')"
-
-sway_json='[
-  {"name": "DP-1", "active": false, "focused": true, "scale": 2.0},
-  {"name": "eDP-1", "active": true, "focused": false, "scale": 1.25},
-  {"name": "HDMI-1", "active": true, "focused": true, "scale": 1.75}
-]'
-assert_eq "json_monitor_scale Sway active+focused" "1.75" \
-  "$(printf '%s\n' "$sway_json" | json_monitor_scale 1 '"active"[[:space:]]*:[[:space:]]*true' '"focused"[[:space:]]*:[[:space:]]*true')"
-
-kde_json='{"outputs":[{"enabled":true,"priority":10,"scale":2},{"enabled":true,"priority":1,"scale":1.5},{"enabled":false,"priority":1,"scale":3}]}'
-assert_eq "json_monitor_scale KDE priority 1 (not 10)" "1.5" \
-  "$(printf '%s\n' "$kde_json" | json_monitor_scale 2 '"enabled"[[:space:]]*:[[:space:]]*true' '"priority"[[:space:]]*:[[:space:]]*1([^0-9]|$)')"
-
-wlr_json='[{"name":"DP-1","enabled":false,"scale":2.0},{"name":"eDP-1","enabled":true,"scale":1.6}]'
-assert_eq "json_monitor_scale wlr-randr enabled" "1.6" \
-  "$(printf '%s\n' "$wlr_json" | json_monitor_scale 1 '"enabled"[[:space:]]*:[[:space:]]*true' '')"
-
-# display_scale with mocked compositor binaries
+# Stub commands (the desktop portal for the color scheme, adb and scrcpy)
 STUB=$TMP/stubs
 mkdir -p "$STUB"
-cat >"$STUB/xrdb" <<'EOF'
-#!/usr/bin/env bash
-printf 'Xft.dpi:\t144\n'
-EOF
-cat >"$STUB/hyprctl" <<'EOF'
-#!/usr/bin/env bash
-printf '[{"name":"eDP-1","focused":true,"scale":1.60}]\n'
-EOF
 cat >"$STUB/gdbus" <<'EOF'
 #!/usr/bin/env bash
-if [[ "$*" == *"org.gnome.Mutter.DisplayConfig"* ]]; then
-  printf "(uint32 1, [], [(0, 0, 1.0, uint32 0, false, []), (1920, 0, 2.0, uint32 0, true, [])], {})\n"
-elif [[ "$*" == *"org.freedesktop.appearance color-scheme"* ]]; then
+if [[ "$*" == *"org.freedesktop.appearance color-scheme"* ]]; then
   printf '%s\n' "${MOCK_PORTAL_OUT:-}"
   exit "${MOCK_PORTAL_RC:-0}"
-fi
-EOF
-cat >"$STUB/gsettings" <<'EOF'
-#!/usr/bin/env bash
-printf '%s\n' "${MOCK_GSETTINGS_OUT:-}"
-EOF
-cat >"$STUB/kreadconfig6" <<'EOF'
-#!/usr/bin/env bash
-printf '%s\n' "${MOCK_KDE_COLOR:-}"
-EOF
-chmod +x "$STUB"/*
-
-assert_eq "display_scale X11 xrdb Xft.dpi=144" "1.500" \
-  "$(PATH="$STUB:$PATH" env -u WAYLAND_DISPLAY DISPLAY=:0 bash -c "source '$ROOT/lib.sh'; display_scale")"
-assert_eq "display_scale Hyprland focused" "1.60" \
-  "$(PATH="$STUB:$PATH" env -u DISPLAY WAYLAND_DISPLAY=wayland-1 HYPRLAND_INSTANCE_SIGNATURE=abc bash -c "source '$ROOT/lib.sh'; display_scale")"
-assert_eq "display_scale GNOME primary monitor" "2.0" \
-  "$(PATH="$STUB:$PATH" env -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u SWAYSOCK WAYLAND_DISPLAY=wayland-1 XDG_CURRENT_DESKTOP=ubuntu:GNOME bash -c "source '$ROOT/lib.sh'; display_scale")"
-assert_eq "display_scale GDK_SCALE fallback" "2" \
-  "$(PATH="/usr/bin:/bin" env -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u SWAYSOCK -u XDG_CURRENT_DESKTOP WAYLAND_DISPLAY=wayland-1 GDK_SCALE=2 bash -c "source '$ROOT/lib.sh'; display_scale")"
-
-# Kindle's density: 160 × scale for a window in real pixels, 160 when the scale is unknown
-assert_eq "density_for_scale 1.6" "256" "$(density_for_scale 1.6)"
-assert_eq "density_for_scale 1.25" "200" "$(density_for_scale 1.25)"
-assert_eq "density_for_scale 2" "320" "$(density_for_scale 2)"
-assert_eq "density_for_scale unknown" "160" "$(density_for_scale '')"
-assert_eq "density_for_scale junk" "160" "$(density_for_scale 'abc')"
-
-# Real pixels are assumed outside a sandbox (every compositor offers xdg-output to ordinary apps)
-assert_eq "display_real_pixels outside Flatpak" "1" \
-  "$(env -u FLATPAK_ID -u KINDLE_REAL_PIXELS -u DISPLAY WAYLAND_DISPLAY=wayland-1 bash -c "source '$ROOT/lib.sh'; display_real_pixels")"
-assert_eq "display_real_pixels respects KINDLE_REAL_PIXELS=0" "0" \
-  "$(KINDLE_REAL_PIXELS=0 bash -c "source '$ROOT/lib.sh'; display_real_pixels")"
-assert_eq "display_real_pixels in the Flatpak (scrcpy built for real pixels)" "1" \
-  "$(env -u KINDLE_REAL_PIXELS -u DISPLAY FLATPAK_ID=io.github.andrew_behery.KindleForLinux WAYLAND_DISPLAY=wayland-1 bash -c "source '$ROOT/lib.sh'; display_real_pixels")"
-
-# The checked-in server was rebuilt from the patch: it keeps flex displays at an even height
-# (Android 15's VP8 encoder shifts the colors of odd heights)
-assert_eq "secure-display.patch has the even-height fix" "1" \
-  "$(grep -c 'private static Size constrainFlex' "$ROOT/scrcpy-server/secure-display.patch")"
-assert_eq "scrcpy-server-secure is built with the even-height fix" "True" \
-  "$(python3 -I -c 'import sys, zipfile; print(b"constrainFlex" in zipfile.ZipFile(sys.argv[1]).read("classes.dex"))' "$ROOT/scrcpy-server/scrcpy-server-secure")"
-
-# desktop_color_scheme
-assert_eq "desktop_color_scheme portal dark" "dark" \
-  "$(PATH="$STUB:$PATH" MOCK_PORTAL_OUT='(<uint32 1>,)' bash -c "source '$ROOT/lib.sh'; desktop_color_scheme")"
-assert_eq "desktop_color_scheme portal light" "light" \
-  "$(PATH="$STUB:$PATH" MOCK_PORTAL_OUT='(<uint32 2>,)' bash -c "source '$ROOT/lib.sh'; desktop_color_scheme")"
-assert_eq "desktop_color_scheme portal nopref -> gsettings dark" "dark" \
-  "$(PATH="$STUB:$PATH" MOCK_PORTAL_OUT='(<uint32 0>,)' MOCK_GSETTINGS_OUT="'prefer-dark'" bash -c "source '$ROOT/lib.sh'; desktop_color_scheme")"
-assert_eq "desktop_color_scheme fallback -> KDE BreezeDark" "dark" \
-  "$(PATH="$STUB:$PATH" MOCK_PORTAL_RC=1 MOCK_GSETTINGS_OUT="" MOCK_KDE_COLOR=BreezeDark bash -c "source '$ROOT/lib.sh'; desktop_color_scheme")"
-assert_eq "desktop_color_scheme fallback -> KDE BreezeLight" "light" \
-  "$(PATH="$STUB:$PATH" MOCK_PORTAL_RC=1 MOCK_GSETTINGS_OUT="" MOCK_KDE_COLOR=BreezeLight bash -c "source '$ROOT/lib.sh'; desktop_color_scheme")"
-
-# _drm_node_info on synthetic sysfs nodes (direct driver + virtio-pci -> virtio_gpu child)
-mkdir -p "$TMP/sys/card0/device" "$TMP/sys/renderD128/device/virtio0"
-printf 'DRIVER=amdgpu\n' >"$TMP/sys/card0/device/uevent"
-printf 'DRIVER=virtio-pci\n' >"$TMP/sys/renderD128/device/uevent"
-printf 'DRIVER=virtio_gpu\n' >"$TMP/sys/renderD128/device/virtio0/uevent"
-printf '10001000\n' >"$TMP/sys/renderD128/device/virtio0/features"
-read -r drv feat <<<"$(_drm_node_info "$TMP/sys/card0")"
-assert_eq "_drm_node_info direct driver" "amdgpu" "$drv"
-assert_eq "_drm_node_info direct features empty" "" "$feat"
-read -r drv feat <<<"$(_drm_node_info "$TMP/sys/renderD128")"
-assert_eq "_drm_node_info virtio-pci child driver" "virtio_gpu" "$drv"
-assert_eq "_drm_node_info virtio-pci child features path" "$TMP/sys/renderD128/device/virtio0/features" "$feat"
-
-# wd_connect: missing android.serial must not print stderr noise, and stuck netd fails fast
-cat >"$STUB/waydroid" <<'EOF'
-#!/usr/bin/env bash
-if [[ $1 == status ]]; then
-  printf 'Session:\tRUNNING\nContainer:\tRUNNING\nIP address:\t192.168.240.112\n'
-elif [[ $1 == prop && $2 == get && $3 == init.svc.netd ]]; then
-  printf '%s\n' "${MOCK_NETD_STATE:-running}"
 fi
 EOF
 cat >"$STUB/adb" <<'EOF'
@@ -214,29 +108,50 @@ cat >"$STUB/scrcpy" <<'EOF'
 #!/usr/bin/env bash
 printf 'scrcpy 5.0.1\n'
 EOF
-chmod +x "$STUB/waydroid" "$STUB/adb" "$STUB/scrcpy"
+chmod +x "$STUB"/*
 
-rm -f "$XDG_STATE_HOME/kindle-for-linux/android.serial"
-wd_err_file=$TMP/wd_connect.err
-wd_got=$(PATH="$STUB:$PATH" MOCK_ADB_STATE=device bash -c "source '$ROOT/lib.sh'; wd_connect 5" 2>"$wd_err_file")
-assert_eq "wd_connect resolves IP without cached serial" "192.168.240.112:5555" "$wd_got"
-assert_eq "wd_connect emits no stderr when android.serial is missing" "" "$(<"$wd_err_file")"
-assert_eq "wd_connect caches android.serial" "192.168.240.112:5555" "$(<"$XDG_STATE_HOME/kindle-for-linux/android.serial")"
+# display_scale: the Flatpak app passes it; otherwise GDK, then GDK_SCALE
+assert_eq "display_scale respects KINDLE_DISPLAY_SCALE" "1.75" \
+  "$(KINDLE_DISPLAY_SCALE=1.75 bash -c "source '$ROOT/lib.sh'; display_scale")"
+assert_eq "display_scale GDK_SCALE fallback" "2" \
+  "$(env -u DISPLAY -u WAYLAND_DISPLAY GDK_SCALE=2 bash -c "source '$ROOT/lib.sh'; display_scale")"
 
-wd_t0=$SECONDS
-if PATH="$STUB:$PATH" MOCK_ADB_STATE="" MOCK_NETD_STATE=stopping bash -c "source '$ROOT/lib.sh'; wd_connect 20" >/dev/null 2>&1; then
-  printf '  FAIL wd_connect should fail when netd is stuck stopping\n' >&2
-  FAIL=$((FAIL + 1))
-else
-  wd_elapsed=$((SECONDS - wd_t0))
-  if ((wd_elapsed < 10)); then
-    printf '  ok   wd_connect fails fast when netd is stopping (%ds)\n' "$wd_elapsed"
-    PASS=$((PASS + 1))
-  else
-    printf '  FAIL wd_connect waited too long when netd is stopping (%ds)\n' "$wd_elapsed" >&2
-    FAIL=$((FAIL + 1))
-  fi
-fi
+# Kindle's density: 160 × scale for a window in real pixels, 160 when the scale is unknown
+assert_eq "density_for_scale 1.6" "256" "$(density_for_scale 1.6)"
+assert_eq "density_for_scale 1.25" "200" "$(density_for_scale 1.25)"
+assert_eq "density_for_scale 2" "320" "$(density_for_scale 2)"
+assert_eq "density_for_scale unknown" "160" "$(density_for_scale '')"
+assert_eq "density_for_scale junk" "160" "$(density_for_scale 'abc')"
+
+# The checked-in server was rebuilt from the patch: it keeps flex displays at an even height
+# (Android 15's VP8 encoder shifts the colors of odd heights)
+assert_eq "secure-display.patch has the even-height fix" "1" \
+  "$(grep -c 'private static Size constrainFlex' "$ROOT/scrcpy-server/secure-display.patch")"
+assert_eq "scrcpy-server-secure is built with the even-height fix" "True" \
+  "$(python3 -I -c 'import sys, zipfile; print(b"constrainFlex" in zipfile.ZipFile(sys.argv[1]).read("classes.dex"))' "$ROOT/scrcpy-server/scrcpy-server-secure")"
+
+# desktop_color_scheme
+assert_eq "desktop_color_scheme portal dark" "dark" \
+  "$(PATH="$STUB:$PATH" MOCK_PORTAL_OUT='(<uint32 1>,)' bash -c "source '$ROOT/lib.sh'; desktop_color_scheme")"
+assert_eq "desktop_color_scheme portal light" "light" \
+  "$(PATH="$STUB:$PATH" MOCK_PORTAL_OUT='(<uint32 2>,)' bash -c "source '$ROOT/lib.sh'; desktop_color_scheme")"
+assert_eq "desktop_color_scheme portal no preference is light" "light" \
+  "$(PATH="$STUB:$PATH" MOCK_PORTAL_OUT='(<uint32 0>,)' bash -c "source '$ROOT/lib.sh'; desktop_color_scheme")"
+assert_eq "desktop_color_scheme unknown without the portal" "" \
+  "$(PATH="$STUB:$PATH" MOCK_PORTAL_RC=1 bash -c "source '$ROOT/lib.sh'; desktop_color_scheme")"
+
+# _drm_node_info on synthetic sysfs nodes (direct driver + virtio-pci -> virtio_gpu child)
+mkdir -p "$TMP/sys/card0/device" "$TMP/sys/renderD128/device/virtio0"
+printf 'DRIVER=amdgpu\n' >"$TMP/sys/card0/device/uevent"
+printf 'DRIVER=virtio-pci\n' >"$TMP/sys/renderD128/device/uevent"
+printf 'DRIVER=virtio_gpu\n' >"$TMP/sys/renderD128/device/virtio0/uevent"
+printf '10001000\n' >"$TMP/sys/renderD128/device/virtio0/features"
+read -r drv feat <<<"$(_drm_node_info "$TMP/sys/card0")"
+assert_eq "_drm_node_info direct driver" "amdgpu" "$drv"
+assert_eq "_drm_node_info direct features empty" "" "$feat"
+read -r drv feat <<<"$(_drm_node_info "$TMP/sys/renderD128")"
+assert_eq "_drm_node_info virtio-pci child driver" "virtio_gpu" "$drv"
+assert_eq "_drm_node_info virtio-pci child features path" "$TMP/sys/renderD128/device/virtio0/features" "$feat"
 
 # avd_ram_mb
 assert_eq "avd_ram_mb respects valid override" "2048" "$(KINDLE_EMULATOR_RAM=2048 avd_ram_mb)"
@@ -372,13 +287,25 @@ help_out=$("$ROOT/kindle" --help)
 assert_contains "kindle --help mentions --diagnostics" "--diagnostics" "$help_out"
 status_out=$("$ROOT/kindle" --status)
 assert_contains "kindle --status before setup" "Not set up yet" "$status_out"
-# Partial/interrupted setup (backend set, scrcpy/waydroid present, but command never written) must still need setup
-state_set backend waydroid
-assert_contains "kindle --status after interrupted setup still needs setup" "Not set up yet" "$(PATH="$STUB:$PATH" "$ROOT/kindle" --status)"
-state_set command kindle-for-linux
-assert_contains "kindle --status after completed setup shows Android state" "Android (waydroid):" "$(PATH="$STUB:$PATH" "$ROOT/kindle" --status)"
+# Interrupted setup (emulator and virtual device there, but setup never finished) must still need
+# setup; once setup has finished, --status shows Android's state. (The emulator is a stub.)
+mkdir -p "$XDG_DATA_HOME/kindle-for-linux/sdk/emulator" "$XDG_DATA_HOME/kindle-for-linux/avd/Kindle.avd"
+printf '#!/bin/sh\n' >"$XDG_DATA_HOME/kindle-for-linux/sdk/emulator/emulator"
+chmod +x "$XDG_DATA_HOME/kindle-for-linux/sdk/emulator/emulator"
+: >"$XDG_DATA_HOME/kindle-for-linux/avd/Kindle.avd/config.ini"
+assert_contains "kindle --status after interrupted setup still needs setup" "Not set up yet" \
+  "$(KFL_SCRCPY_DIR="$STUB" "$ROOT/kindle" --status)"
+state_set command "flatpak run io.github.andrew_behery.KindleForLinux"
+assert_contains "kindle --status after completed setup shows Android state" "Android: STOPPED" \
+  "$(KFL_SCRCPY_DIR="$STUB" "$ROOT/kindle" --status)"
+fp_needs=$(KFL_SHARE_DIR="$ROOT" python3 -c 'import importlib.util, sys
+spec = importlib.util.spec_from_file_location("kfl_fp", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+print(mod.needs_setup())' "$ROOT/packaging/flatpak/kfl-flatpak-app.py")
+assert_eq "Flatpak app agrees setup is finished (no endless setup)" "False" "$fp_needs"
 state_set command ""
-state_set backend ""
+rm -rf "$XDG_DATA_HOME/kindle-for-linux"
 "$ROOT/kindle" --stop
 printf '  ok   kindle --stop exits 0 before setup\n'
 PASS=$((PASS + 1))
@@ -401,7 +328,7 @@ printf '\033[1;34m==> Starting in %s/secret-path\033[0m\n' "$HOME" >"$XDG_STATE_
 diag_out=$("$ROOT/kindle" --diagnostics)
 assert_contains "diagnostics has [System]" "[System]" "$diag_out"
 assert_contains "diagnostics has [Graphics & Virtualization]" "[Graphics & Virtualization]" "$diag_out"
-assert_contains "diagnostics has [Desktop & Security]" "[Desktop & Security]" "$diag_out"
+assert_contains "diagnostics has [Desktop]" "[Desktop]" "$diag_out"
 assert_contains "diagnostics has [Install & State]" "[Install & State]" "$diag_out"
 assert_contains "diagnostics has [Recent logs]" "[Recent logs]" "$diag_out"
 # shellcheck disable=SC2088
@@ -417,13 +344,6 @@ else
   assert_contains "install.sh --check explains missing desktop session" "desktop session" "$err"
 fi
 
-if err=$(WAYLAND_DISPLAY=wayland-1 KINDLE_BACKEND=bogus "$ROOT/install.sh" --check 2>&1); then
-  printf '  FAIL install.sh --check should reject bogus backend\n' >&2
-  FAIL=$((FAIL + 1))
-else
-  assert_contains "install.sh --check rejects bogus backend" "KINDLE_BACKEND must be waydroid or emulator" "$err"
-fi
-
 # install.sh lockfile prevents concurrent setups while --check still runs
 if command -v flock >/dev/null; then
   mkdir -p "$XDG_STATE_HOME/kindle-for-linux"
@@ -435,11 +355,9 @@ if command -v flock >/dev/null; then
     else
       printf '%s\n' "$err"
     fi
-    if check_err=$(WAYLAND_DISPLAY=wayland-1 KINDLE_BACKEND=bogus "$ROOT/install.sh" --check 2>&1 9>&-); then
-      echo "CHECK_UNEXPECTED_OK"
-    else
-      printf 'CHECK:%s\n' "$check_err"
-    fi
+    # --check succeeds or fails on this machine's own merits (e.g. no /dev/kvm), never on the lock.
+    check_err=$(WAYLAND_DISPLAY=wayland-1 "$ROOT/install.sh" --check 2>&1 9>&-) || true
+    printf 'CHECK:%s\n' "$check_err"
   ) >"$TMP/lock_test.out"
   assert_contains "install.sh refuses concurrent setup when locked" "already running" "$(<"$TMP/lock_test.out")"
   assert_contains "install.sh --check bypasses setup lock" "CHECK:" "$(<"$TMP/lock_test.out")"
@@ -456,29 +374,18 @@ fp_env=(
 )
 mkdir -p "$TMP/fp-data" "$TMP/fp-cache"
 
-assert_eq "Flatpak lib.sh detects in_flatpak and forces emulator backend" "emulator" \
-  "$(env -u XDG_STATE_HOME "${fp_env[@]}" bash -c "source '$ROOT/lib.sh'; in_flatpak && echo \"\$BACKEND\"")"
+assert_eq "Flatpak lib.sh detects in_flatpak" "yes" \
+  "$(env -u XDG_STATE_HOME "${fp_env[@]}" bash -c "source '$ROOT/lib.sh'; in_flatpak && echo yes")"
 assert_eq "Flatpak lib.sh falls back STATE_DIR under XDG_DATA_HOME when XDG_STATE_HOME unset" \
   "$TMP/fp-data/state/kindle-for-linux" \
   "$(env -u XDG_STATE_HOME "${fp_env[@]}" bash -c "source '$ROOT/lib.sh'; echo \"\$STATE_DIR\"")"
 assert_eq "Flatpak lib.sh uses isolated ADB and emulator ports" "5041 5594 io.github.andrew_behery.KindleForLinux" \
   "$(env "${fp_env[@]}" bash -c "source '$ROOT/lib.sh'; echo \"\$ANDROID_ADB_SERVER_PORT \$EMU_CONSOLE_PORT \$WINDOW_ID\"")"
-assert_eq "display_scale respects KINDLE_DISPLAY_SCALE" "1.75" \
-  "$(KINDLE_DISPLAY_SCALE=1.75 bash -c "source '$ROOT/lib.sh'; display_scale")"
 
-if err=$(env "${fp_env[@]}" WAYLAND_DISPLAY=wayland-1 KINDLE_BACKEND=waydroid "$ROOT/install.sh" --check 2>&1); then
-  printf '  FAIL Flatpak install.sh --check should reject waydroid backend\n' >&2
-  FAIL=$((FAIL + 1))
-else
-  assert_contains "Flatpak install.sh --check rejects waydroid backend" "can't run inside Flatpak" "$err"
-fi
 
 fp_diag=$(env -u XDG_STATE_HOME "${fp_env[@]}" "$ROOT/kindle" --diagnostics)
 assert_contains "Flatpak diagnostics reports flatpak=yes" "flatpak=yes (io.github.andrew_behery.KindleForLinux)" "$fp_diag"
-assert_contains "Flatpak diagnostics reports emulator backend" "backend:        emulator" "$fp_diag"
-# Hyprland hides xdg-output from Flatpak apps: Kindle's window is then sized in logical pixels
-fp_diag=$(env -u XDG_STATE_HOME -u DISPLAY "${fp_env[@]}" WAYLAND_DISPLAY=wayland-1 KINDLE_REAL_PIXELS=0 "$ROOT/kindle" --diagnostics)
-assert_contains "Flatpak diagnostics reports logical window pixels without xdg-output" "window_pixels:  logical" "$fp_diag"
+assert_contains "Flatpak diagnostics reports the emulator" "emulator:       not installed" "$fp_diag"
 
 # Stateless / headless Flatpak wrapper invocations work without D-Bus
 fp_ver=$(env -u DBUS_SESSION_BUS_ADDRESS "${fp_env[@]}" KFL_SHARE_DIR="$ROOT" \

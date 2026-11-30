@@ -136,9 +136,9 @@ def _display_env_and_layout() -> tuple[dict[str, str], str | None]:
     """How big to draw Kindle, asked of GDK4 (main thread only), as environment for `kindle`, and
     the monitor layout whose scale still has to be measured (see _measure_scale_async), if any.
 
-    KINDLE_REAL_PIXELS: always 1. The Flatpak's scrcpy is built with scrcpy's own fix that sizes
-    its window, and so Android's screen, in real pixels (scrcpy-physical-pixels.patch).
-    KINDLE_DISPLAY_SCALE: the desktop's scale factor, from GDK. Hyprland hides the xdg-output
+    KINDLE_DISPLAY_SCALE: the desktop's scale factor, from GDK. Kindle's window is in real pixels
+    (the Flatpak's scrcpy is built with scrcpy's own fix, scrcpy-physical-pixels.patch), so
+    `kindle` sets Android's density to 160 × this scale. Hyprland hides the xdg-output
     protocol from Flatpak apps, so there GDK sees only each output's whole-number scale (2 for
     1.6), and the scale measured by a window is used instead (2 until it has been measured). On
     X11 it's GDK's whole-number window scale or Xft.dpi / 96 (how KDE, Xfce and Cinnamon scale),
@@ -164,7 +164,6 @@ def _display_env_and_layout() -> tuple[dict[str, str], str | None]:
         disp = Gdk.Display.get_default()
         if not disp:
             return env, None
-        env["KINDLE_REAL_PIXELS"] = "1"
         wayland = GdkWayland is not None and isinstance(disp, GdkWayland.WaylandDisplay)
         query = getattr(GdkWayland.WaylandDisplay, "query_registry", None) if wayland else None
         if wayland and query is None:
@@ -292,11 +291,13 @@ def _read_state() -> dict[str, str]:
 
 
 def needs_setup() -> bool:
+    """The same check as needs_setup in `kindle`: setup finished, emulator and virtual device there."""
     state = _read_state()
-    if not state.get("backend") or not state.get("command"):
+    if not state.get("command"):
         return True
     emu = os.path.join(_data_dir(), "sdk", "emulator", "emulator")
-    return not os.access(emu, os.X_OK)
+    avd = os.path.join(_data_dir(), "avd", "Kindle.avd", "config.ini")
+    return not (os.access(emu, os.X_OK) and os.path.isfile(avd))
 
 
 def android_is_alive() -> bool:

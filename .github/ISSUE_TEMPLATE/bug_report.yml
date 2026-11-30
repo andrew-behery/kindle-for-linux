@@ -5,9 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting an issue! Because Kindle for Linux interacts with your distro, GPU, desktop environment, and Android backend, pasting the output of `kindle-for-linux --diagnostics` below helps track down problems quickly even on hardware I don't have.
+        Thanks for reporting an issue! Because Kindle for Linux interacts with your distro, GPU, and desktop environment, pasting the output of `flatpak run io.github.andrew_behery.KindleForLinux --diagnostics` below helps track down problems quickly even on hardware I don't have.
 
-        *(If you installed from a git clone, run `./kindle --diagnostics`. Your home directory path is replaced with `~` and no Amazon credentials or keys are included.)*
+        *(Your home directory path is replaced with `~` and no Amazon credentials or keys are included.)*
 
   - type: textarea
     id: summary
@@ -23,11 +23,12 @@ body:
     attributes:
       label: Where did the problem occur?
       options:
-        - Package install (apt / dnf / zypper / pacman)
-        - First-time setup (--setup / ./install.sh)
+        - Installing the Flatpak
+        - First-time setup (the setup window, or --setup)
         - Amazon sign-in
         - Opening or resizing Kindle
         - Reading / keyboard / mouse / clipboard
+        - Updates (flatpak update)
         - Uninstall (--uninstall)
         - Other
     validations:
@@ -38,10 +39,9 @@ body:
     attributes:
       label: How did you install Kindle for Linux?
       options:
-        - ".deb package (Ubuntu / Debian / Mint)"
-        - ".rpm package (Fedora / openSUSE)"
-        - "Arch package / PKGBUILD"
-        - "Git clone or release tarball (./install.sh)"
+        - "The .flatpakref (Kindle for Linux's Flatpak repository)"
+        - "A .flatpak bundle from GitHub Releases"
+        - "Built it myself (packaging/flatpak/build.sh)"
     validations:
       required: true
 
@@ -51,7 +51,7 @@ body:
       label: Steps to reproduce
       description: Optional — helpful if the issue happens after a specific action.
       placeholder: |
-        1. Run `kindle-for-linux`
+        1. Open Kindle from the app menu
         2. Resize the window / press ...
         3. Observe error
 
@@ -59,7 +59,7 @@ body:
     id: diagnostics
     attributes:
       label: Diagnostics output
-      description: Run `kindle-for-linux --diagnostics` in a terminal and paste the full output below. (If setup already finished, `kindle-for-linux --verify` output is also helpful.)
+      description: Run `flatpak run io.github.andrew_behery.KindleForLinux --diagnostics` in a terminal and paste the full output below. (If setup already finished, `flatpak run io.github.andrew_behery.KindleForLinux --verify` output is also helpful.)
       render: text
     validations:
       required: true
@@ -68,4 +68,4 @@ body:
     id: context
     attributes:
       label: Additional context or screenshots
-      description: Anything else worth knowing (hybrid GPU laptop, multi-monitor fractional scaling, custom kernel, VPN/firewall, etc.).
+      description: Anything else worth knowing (hybrid GPU laptop, multi-monitor fractional scaling, NVIDIA, a virtual machine, etc.).
