@@ -169,8 +169,10 @@ focused_app_on_display() { # $1 = display id
 }
 
 # Watch Kindle inside its virtual screen: if you back out of the app on Android, Android leaves
-# scrcpy's virtual screen empty, so scrcpy would keep showing the last frozen frame. Uses Android's
-# event log rather than continuous polling, so reading a book costs zero CPU and zero dumpsys calls.
+# scrcpy's virtual screen empty, so scrcpy would keep showing the last frozen frame. And if Kindle
+# shows Amazon's sign-in page (after you signed out in Kindle, say), which Android blanks in this
+# window, close it so Kindle reopens in sign-in mode (see open_kindle). Uses Android's event log
+# rather than continuous polling, so reading a book costs zero CPU and zero dumpsys calls.
 watch_app() { # $1 = scrcpy pid, $2 = window log
   local disp="" seen=0 app lpid="" fd="" line adb
   adb=$(adb_bin)
@@ -188,8 +190,16 @@ watch_app() { # $1 = scrcpy pid, $2 = window log
   done
   kill -0 "$1" 2>/dev/null || return 0
 
+  # The sign-in page in Kindle's normal window: hand over to sign-in mode.
+  _to_sign_in() {
+    [[ $app == *AuthPortalUIActivity* ]] || return 1
+    echo needs-sign-in >"$STATE_DIR/reopen"
+    kill "$1" 2>/dev/null || true
+  }
+
   while kill -0 "$1" 2>/dev/null; do
     app=$(focused_app_on_display "$disp")
+    ! _to_sign_in "$1" || return 0
     if [[ $app == *"$KINDLE_PKG/"* ]]; then
       seen=1
       break
@@ -199,13 +209,14 @@ watch_app() { # $1 = scrcpy pid, $2 = window log
 
   while kill -0 "$1" 2>/dev/null; do
     exec {fd}< <(exec env HOME="$ADB_HOME" "$adb" -s "$serial" logcat -b events -T 1 \
-      wm_on_paused_called:I wm_finish_activity:I wm_task_removed:I wm_focused_activity:I am_proc_died:I '*:S' \
+      wm_on_paused_called:I wm_on_resume_called:I wm_finish_activity:I wm_task_removed:I wm_focused_activity:I am_proc_died:I '*:S' \
       2>/dev/null 9>&-)
     lpid=$!
     while IFS= read -r -u "$fd" line; do
       kill -0 "$1" 2>/dev/null || return 0
       [[ -n $line && $line != ---------* ]] || continue
       app=$(focused_app_on_display "$disp")
+      ! _to_sign_in "$1" || return 0
       if [[ $app == *"$KINDLE_PKG/"* ]]; then
         seen=1
       elif ((seen)) && [[ $app == null ]]; then
@@ -357,7 +368,7 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
     use_patched_server=1
   fi
 
-  local server=() extra=() adb_env=() screen reopen started drops=0 rdriver sw_retried=0
+  local server=() extra=() adb_env=() screen reopen started drops=0 rdriver sw_retried=0 sign_ins=0
   : >"$log" # this window's log; a reconnect (below) adds to it
   while :; do
     server=() extra=() adb_env=(HOME="$ADB_HOME" ADB="$abin")
@@ -460,6 +471,31 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
       notify "Amazon didn't finish signing you in" "Opening Amazon's sign-in page in Android's window instead."
       restore_main_screen
       kfl_adb -s "$serial" shell am force-stop "$KINDLE_PKG" >/dev/null 2>&1 || true
+      trap - EXIT TERM HUP INT
+      pkill -P "$_kfl_color_pid" 2>/dev/null || true
+      kill "$_kfl_color_pid" 2>/dev/null || true
+      exec 9>&-
+      sign_in_window
+      return
+    elif [[ $reopen == needs-sign-in ]] && ((sign_ins < 2)); then
+      # Kindle showed Amazon's sign-in page in its normal window, where Android blanks it (you
+      # signed out in Kindle, say): sign in in sign-in mode instead, as on a first open.
+      sign_ins=$((sign_ins + 1))
+      state_set signed_in_emulator ""
+      notify "Opening Amazon's sign-in page…"
+      local prep=0
+      prepare_sign_in "$density" || prep=$?
+      cur_d=0
+      if ((prep == 0)); then
+        mode=sign-in
+        continue
+      elif ((prep == 1)); then
+        state_set signed_in_emulator 1 # no sign-in page after all
+        restore_main_screen keep-density
+        continue
+      fi
+      # No secure screen possible here: sign in in Android's own window instead.
+      restore_main_screen
       trap - EXIT TERM HUP INT
       pkill -P "$_kfl_color_pid" 2>/dev/null || true
       kill "$_kfl_color_pid" 2>/dev/null || true

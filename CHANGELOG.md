@@ -7,6 +7,8 @@ All notable changes to Kindle for Linux are documented here.
 ### Improved
 - **Amazon's sign-in fills Kindle's window.** The sign-in screen can't follow the window (Amazon rejects the device registration if its page is recreated midway), so it had a fixed 900x1100 dp shape, shrunk and letterboxed into tiled windows. It's now made the size of Kindle's window as it last was (recorded when the window closes), or right after setup the size the setup window had (tiling desktops open Kindle in its place), so the page shows 1:1, sharp, without bars. Right after setup, the setup window also tells Kindle the desktop's real scale, so on Hyprland it needn't measure it with a window of its own.
 
+- **Signing in again just works.** If you sign out in Kindle and then sign in, Amazon's page used to show black (Android blanks it in Kindle's normal window), and the only way out was the menu entry's Sign in to Amazon action, which some launchers (Omarchy's, for one) don't show. Kindle now notices its sign-in page and reopens in sign-in mode by itself.
+
 ### Fixed
 - **Android starting while another copy was still shutting down no longer switches to software rendering for good.** The emulator then quits at once ("Running multiple emulators with the same AVD"), and that was taken for a GPU failure. It now waits a moment and starts again, as it was.
 
