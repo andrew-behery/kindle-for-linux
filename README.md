@@ -55,16 +55,6 @@ Your books, sign-in and settings are kept across updates.
 **Coming from version 0.1.x?** Those bundles didn't know where updates come from. Install once
 from the `.flatpakref` above with `--reinstall` added; your Android, books and sign-in are kept.
 
-**Coming from the old `.deb`, `.rpm`, AUR or source install?** Those packages (and the Waydroid
-backend they could use) are discontinued. Remove the old install first, which also undoes what it
-changed on your system (Waydroid and its images, firewall rules, the Waydroid service), then
-remove the package:
-
-```sh
-kindle-for-linux --uninstall           # or ./uninstall.sh from the old source folder
-sudo apt remove kindle-for-linux       # or: sudo dnf remove / sudo zypper remove / sudo pacman -R kindle-for-linux
-```
-
 ## How setup works
 
 1. Checks your computer: x86_64 with KVM, enough memory and disk.
