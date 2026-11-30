@@ -2,7 +2,7 @@
 
 All notable changes to Kindle for Linux are documented here.
 
-## [Unreleased]
+## [v0.2.1] - 2026-11-30
 
 ### Improved
 - **Amazon's sign-in fills Kindle's window.** The sign-in screen can't follow the window (Amazon rejects the device registration if its page is recreated midway), so it had a fixed 900x1100 dp shape, shrunk and letterboxed into tiled windows. It's now made the size of Kindle's window as it last was (recorded when the window closes), or right after setup the size the setup window had (tiling desktops open Kindle in its place), so the page shows 1:1, sharp, without bars. Right after setup, the setup window also tells Kindle the desktop's real scale, so on Hyprland it needn't measure it with a window of its own.
@@ -13,6 +13,8 @@ All notable changes to Kindle for Linux are documented here.
 
 ### Fixed
 - **Android starting while another copy was still shutting down no longer switches to software rendering for good.** The emulator then quits at once ("Running multiple emulators with the same AVD"), and that was taken for a GPU failure. It now waits a moment and starts again, as it was.
+
+**Full Changelog**: https://github.com/andrew-behery/kindle-for-linux/compare/v0.2.0...v0.2.1
 
 ## [v0.2.0] - 2026-11-30
 
