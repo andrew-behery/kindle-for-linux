@@ -140,6 +140,10 @@ Open **Kindle** from your app menu, or run `kindle` (`kindle-for-linux` when ins
   `kindle --density 110` (or `200` for larger; the default is 160 × your display's scale, and
   `kindle --density reset` restores it). For one launch only: `KINDLE_DENSITY=110 kindle`. Book
   text size is also in Kindle's own reading settings.
+  On Hyprland, the Flatpak's text is slightly softer than the native packages' because Hyprland
+  hides the `xdg-output` protocol from Flatpak apps, so Kindle's window can only use desktop
+  (logical) pixels there, which the compositor scales up. The size is still right; the native
+  packages draw in real pixels.
 - `kindle --stop` shuts Android down and frees its memory. `kindle --status` shows its state.
 - `kindle --setup`, `kindle --verify [--bench]`, `kindle --diagnostics`, `kindle --uninstall`, and `kindle --version` manage and troubleshoot the install from anywhere.
 

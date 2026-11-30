@@ -53,12 +53,19 @@ def _ensure_flatpak_state_dir() -> None:
         os.environ["XDG_STATE_HOME"] = os.path.join(data_home, "state")
 
 
-def _detect_gdk_scale() -> str:
-    """Query monitor scale via GDK4 inside the sandbox (Wayland or X11)."""
-    if os.environ.get("KINDLE_DISPLAY_SCALE"):
-        return os.environ["KINDLE_DISPLAY_SCALE"]
+def _detect_display_env() -> dict[str, str]:
+    """How big to draw Kindle, asked of GDK4 (main thread only), as environment for `kindle`.
+
+    KINDLE_REAL_PIXELS: whether Kindle's window (scrcpy) can be measured in real pixels; see
+    display_real_pixels in lib.sh. On Wayland, SDL needs the xdg-output protocol for that, and
+    Hyprland hides it from Flatpak apps. GDK then also sees only each output's whole-number
+    scale (2 for 1.6), so no scale is passed and `kindle` sizes Kindle in logical pixels.
+    KINDLE_DISPLAY_SCALE: the desktop's scale factor. On X11 that's GDK's whole-number window
+    scale or Xft.dpi / 96 (how KDE, Xfce and Cinnamon scale), whichever is larger.
+    """
+    env: dict[str, str] = {}
     if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
-        return ""
+        return env
     try:
         import gi
 
@@ -66,21 +73,39 @@ def _detect_gdk_scale() -> str:
         gi.require_version("Gtk", "4.0")
         from gi.repository import Gdk, Gtk
 
+        try:
+            gi.require_version("GdkWayland", "4.0")
+            from gi.repository import GdkWayland
+        except (ImportError, ValueError):
+            GdkWayland = None
         if not Gtk.is_initialized():
             Gtk.init()
         disp = Gdk.Display.get_default()
         if not disp:
-            return ""
+            return env
+        wayland = GdkWayland is not None and isinstance(disp, GdkWayland.WaylandDisplay)
+        query = getattr(GdkWayland.WaylandDisplay, "query_registry", None) if wayland else None
+        if wayland and query is None:
+            # The display was wrapped before GdkWayland was loaded, so PyGObject has no methods
+            # for it: leave it to display_real_pixels and display_scale in lib.sh (a new process).
+            return env
+        real_pixels = not wayland or bool(query(disp, "zxdg_output_manager_v1"))
+        env["KINDLE_REAL_PIXELS"] = "1" if real_pixels else "0"
         mons = disp.get_monitors()
-        if mons.get_n_items() <= 0:
-            return ""
+        if not real_pixels or mons.get_n_items() <= 0:
+            return env
         mon = mons.get_item(0)
         sc = mon.get_scale() if hasattr(mon, "get_scale") else mon.get_scale_factor()
+        if not wayland:
+            settings = Gtk.Settings.get_default()
+            dpi = settings.get_property("gtk-xft-dpi") if settings else 0
+            if dpi and dpi > 0:
+                sc = max(sc or 1, round(dpi / 1024 / 96, 3))
         if sc and sc > 0:
-            return f"{sc:g}"
+            env["KINDLE_DISPLAY_SCALE"] = f"{sc:g}"
     except Exception:
         pass
-    return ""
+    return env
 
 
 def _state_dir() -> str:
@@ -586,6 +611,12 @@ class KindleFlatpakApp:
         self._stopping = False
         self._ctrl_sock: socket.socket | None = None
         self._ctrl_sock_path = ""
+        # Set on the main thread (GTK isn't thread-safe), read by the CLI threads.
+        self._display_env: dict[str, str] = {}
+
+    def _kindle_env(self) -> dict[str, str]:
+        """Environment for `kindle`: the detected display settings, unless the user set them."""
+        return {**self._display_env, **os.environ}
 
     def _start_control_socket(self) -> None:
         path = _control_sock_path()
@@ -632,6 +663,7 @@ class KindleFlatpakApp:
     def _stream_subprocess_to_conn(self, conn: socket.socket, cmd: list[str]) -> int:
         proc = subprocess.Popen(
             cmd,
+            env=self._kindle_env(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -729,6 +761,7 @@ class KindleFlatpakApp:
     def _on_startup(self, app) -> None:
         from gi.repository import Gio, GLib
 
+        self._display_env = _detect_display_env()
         self._start_control_socket()
         app.connect("shutdown", lambda _a: self._close_control_socket())
 
@@ -806,10 +839,8 @@ class KindleFlatpakApp:
                 return
 
         self._hold_background()
-        scale = _detect_gdk_scale()
-        env = os.environ.copy()
-        if scale and not env.get("KINDLE_DISPLAY_SCALE"):
-            env["KINDLE_DISPLAY_SCALE"] = scale
+        self._display_env = _detect_display_env()  # again each time: the desktop's scale can change
+        env = self._kindle_env()
 
         cmd = [KINDLE_BIN] + (["--sign-in"] if sign_in else [])
         _portal_set_status("Kindle is open")
@@ -840,6 +871,7 @@ class KindleFlatpakApp:
         from gi.repository import GLib
 
         self.app.hold()
+        env = self._kindle_env()
 
         def _worker() -> None:
             rc = 1
@@ -848,6 +880,7 @@ class KindleFlatpakApp:
             try:
                 res = subprocess.run(
                     [KINDLE_BIN, *args],
+                    env=env,
                     capture_output=True,
                     text=True,
                 )

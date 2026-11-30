@@ -146,6 +146,19 @@ assert_eq "display_scale GNOME primary monitor" "2.0" \
 assert_eq "display_scale GDK_SCALE fallback" "2" \
   "$(PATH="/usr/bin:/bin" env -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u SWAYSOCK -u XDG_CURRENT_DESKTOP WAYLAND_DISPLAY=wayland-1 GDK_SCALE=2 bash -c "source '$ROOT/lib.sh'; display_scale")"
 
+# Kindle's density: 160 × scale for a window in real pixels, 160 when the scale is unknown
+assert_eq "density_for_scale 1.6" "256" "$(density_for_scale 1.6)"
+assert_eq "density_for_scale 1.25" "200" "$(density_for_scale 1.25)"
+assert_eq "density_for_scale 2" "320" "$(density_for_scale 2)"
+assert_eq "density_for_scale unknown" "160" "$(density_for_scale '')"
+assert_eq "density_for_scale junk" "160" "$(density_for_scale 'abc')"
+
+# Real pixels are assumed outside a sandbox (every compositor offers xdg-output to ordinary apps)
+assert_eq "display_real_pixels outside Flatpak" "1" \
+  "$(env -u FLATPAK_ID -u KINDLE_REAL_PIXELS -u DISPLAY WAYLAND_DISPLAY=wayland-1 bash -c "source '$ROOT/lib.sh'; display_real_pixels")"
+assert_eq "display_real_pixels respects KINDLE_REAL_PIXELS=0" "0" \
+  "$(KINDLE_REAL_PIXELS=0 bash -c "source '$ROOT/lib.sh'; display_real_pixels")"
+
 # desktop_color_scheme
 assert_eq "desktop_color_scheme portal dark" "dark" \
   "$(PATH="$STUB:$PATH" MOCK_PORTAL_OUT='(<uint32 1>,)' bash -c "source '$ROOT/lib.sh'; desktop_color_scheme")"
@@ -454,6 +467,9 @@ fi
 fp_diag=$(env -u XDG_STATE_HOME "${fp_env[@]}" "$ROOT/kindle" --diagnostics)
 assert_contains "Flatpak diagnostics reports flatpak=yes" "flatpak=yes (io.github.andrew_behery.KindleForLinux)" "$fp_diag"
 assert_contains "Flatpak diagnostics reports emulator backend" "backend:        emulator" "$fp_diag"
+# Hyprland hides xdg-output from Flatpak apps: Kindle's window is then sized in logical pixels
+fp_diag=$(env -u XDG_STATE_HOME -u DISPLAY "${fp_env[@]}" WAYLAND_DISPLAY=wayland-1 KINDLE_REAL_PIXELS=0 "$ROOT/kindle" --diagnostics)
+assert_contains "Flatpak diagnostics reports logical window pixels without xdg-output" "window_pixels:  logical" "$fp_diag"
 
 # Stateless / headless Flatpak wrapper invocations work without D-Bus
 fp_ver=$(env -u DBUS_SESSION_BUS_ADDRESS "${fp_env[@]}" KFL_SHARE_DIR="$ROOT" \

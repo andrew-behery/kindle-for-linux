@@ -2,6 +2,14 @@
 
 All notable changes to Kindle for Linux are documented here.
 
+## [Unreleased]
+
+### Fixed
+- **Kindle twice too big in the Flatpak on Hyprland:** Hyprland hides the `xdg-output` protocol from sandboxed apps, so inside the Flatpak SDL silently turned off its real-pixel mode (`SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY`) and GDK reported each display's whole-number scale (2 for 1.6). Kindle's window was measured in desktop pixels but drawn at density 160 × 2 = 320, so every button and line of text came out at twice the intended size. The Flatpak app now checks whether `xdg-output` is available (`KINDLE_REAL_PIXELS`). When it isn't, Kindle uses density 160 in desktop pixels, which is the right size at any display scale. Text is slightly softer than in the native packages because the compositor scales the window up. Desktops that offer `xdg-output` to Flatpak apps (GNOME, KDE, Sway) keep real pixels and sharp text.
+- **Flatpak on X11 follows Xft.dpi:** desktops that scale by font DPI (KDE, Xfce and Cinnamon on X11) now size Kindle like their other apps, not at GDK's whole-number window scale.
+- **The Flatpak's GDK scale fallback in `lib.sh` works:** it never initialized GTK, so it always came back empty.
+- `kindle --diagnostics` shows `window_pixels` (real or logical).
+
 ## [v0.1.9] - 2026-11-30
 
 ### Fixed

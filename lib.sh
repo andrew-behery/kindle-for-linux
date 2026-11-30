@@ -405,7 +405,9 @@ display_scale() {
     s=$(python3 -c '
 import gi
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gdk, Gtk
+Gtk.init()
 d = Gdk.Display.get_default()
 if d:
     mons = d.get_monitors()
@@ -417,6 +419,43 @@ if d:
 ' 2>/dev/null || true)
   fi
   [[ $s =~ ^[0-9]+(\.[0-9]+)?$ ]] && echo "$s"
+}
+
+# Whether Kindle's window can be measured in the desktop's real pixels on Wayland: 1, or 0 when
+# only in desktop (logical) pixels. scrcpy makes Android's screen as many pixels as its window is
+# units, and SDL measures a Wayland window in real pixels only in its scale-to-display mode, which
+# needs the xdg-output protocol. Compositors offer that to every app, except that Hyprland hides
+# it from sandboxed ones (Flatpak's security context), so there the window stays in logical
+# pixels. The Flatpak app sets KINDLE_REAL_PIXELS; the check below is the fallback.
+display_real_pixels() {
+  if [[ ${KINDLE_REAL_PIXELS:-} == [01] ]]; then
+    echo "$KINDLE_REAL_PIXELS"
+    return 0
+  fi
+  if [[ $(display_mode) == wayland ]] && in_flatpak && command -v python3 >/dev/null; then
+    python3 -c '
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("GdkWayland", "4.0")
+from gi.repository import Gdk, GdkWayland, Gtk
+Gtk.init()
+d = Gdk.Display.get_default()
+if not isinstance(d, GdkWayland.WaylandDisplay):
+    raise SystemExit(1)
+print(1 if d.query_registry("zxdg_output_manager_v1") else 0)
+' 2>/dev/null && return 0
+  fi
+  echo 1
+}
+
+# Kindle's screen density for a window in real pixels at display scale $1: Android's standard
+# 160 × the scale, so one Android dp is one desktop (logical) pixel. 160 if the scale is unknown.
+density_for_scale() {
+  if [[ ${1:-} =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+    awk -v s="$1" 'BEGIN { d = int(160 * s + 0.5); print (d > 0 ? d : 160) }'
+  else
+    echo 160
+  fi
 }
 
 # The desktop's light/dark preference: "dark", "light", or nothing if it can't tell. Asked of the

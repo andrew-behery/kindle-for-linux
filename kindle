@@ -370,20 +370,17 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
   # dp is one desktop pixel. (Kindle switches to its phone layout when the window is under 600 dp
   # tall; a larger density would push ordinary tiles there.) Waydroid derives 180 × scale from
   # the compositor: an override set with `wm density` wins. The emulator can't see the desktop,
-  # so the scale is asked of the compositor; when that's unknown, the window stays in logical
-  # pixels (right size, less sharp on scaled screens). KINDLE_DENSITY overrides either way.
+  # so the scale is asked of the compositor; when that's unknown, or the window can't be measured
+  # in real pixels (the Flatpak on Hyprland, see display_real_pixels), the window stays in logical
+  # pixels at 160 (right size on any display, less sharp on scaled screens). KINDLE_DENSITY
+  # overrides either way.
   local owned_density="" cur_d=0 over_d=0 phys_d=0
   dmode=$(display_mode)
   owned_density=$(state_get display0_density)
   if [[ $BACKEND == emulator || $dmode == x11 ]]; then
     scale=$(display_scale || true)
-    if [[ -z $scale || $scale == 1 ]]; then
-      density=160
-    elif [[ $scale == 2 ]]; then
-      density=320
-    else
-      density=$(awk -v s="$scale" 'BEGIN { print int(160 * s + 0.5) }')
-    fi
+    [[ $dmode != wayland || $(display_real_pixels) == 1 ]] || scale=""
+    density=$(density_for_scale "$scale")
   else
     scale=waydroid
     read -r cur_d over_d phys_d <<<"$(display0_density_info "$serial")"
@@ -828,9 +825,11 @@ diagnostics() {
     kvm="present ($kvm_mode, rw=$kvm_rw)"
   fi
 
-  local dmode dscale cscheme pm="none" fw_ufw="n/a" fw_fwd="n/a" selinux="not present" apparmor="not present" candidate
+  local dmode dscale wpix cscheme pm="none" fw_ufw="n/a" fw_fwd="n/a" selinux="not present" apparmor="not present" candidate
   dmode=$(display_mode)
   dscale=$(display_scale 2>/dev/null || true)
+  wpix=real
+  [[ $dmode != wayland || $(display_real_pixels 2>/dev/null) != 0 ]] || wpix="logical (no xdg-output in this sandbox: density 160, scaled up by the compositor)"
   cscheme=$(desktop_color_scheme 2>/dev/null || true)
   for candidate in pacman apt-get dnf zypper; do
     if command -v "$candidate" >/dev/null; then
@@ -927,6 +926,7 @@ diagnostics() {
   printf '\n[Desktop & Security]\n'
   printf 'display_mode:   %s (session=%s, desktop=%s)\n' "$dmode" "${XDG_SESSION_TYPE:-unset}" "${XDG_CURRENT_DESKTOP:-unset}"
   printf 'display_scale:  %s\n' "${dscale:-unknown}"
+  printf 'window_pixels:  %s\n' "$wpix"
   printf 'color_scheme:   %s\n' "${cscheme:-unknown}"
   printf 'pkg_manager:    %s\n' "$pm"
   printf 'firewall:       ufw=%s, firewalld=%s\n' "$fw_ufw" "$fw_fwd"
