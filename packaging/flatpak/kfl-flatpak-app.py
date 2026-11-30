@@ -392,6 +392,17 @@ def _build_setup_window(controller: "KindleFlatpakApp", initial_apk: str | None,
     title_lbl.set_wrap(True)
     outer.append(title_lbl)
 
+    # Stays up while setup runs (detail_lbl below is replaced by each step's output).
+    note_lbl = Gtk.Label(
+        label="This takes a few minutes, mostly the download, and happens only once. After that, "
+        "Kindle opens in about 20 seconds the first time after you log in, and in about a "
+        "second every other time.",
+        xalign=0,
+    )
+    note_lbl.add_css_class("dim-label")
+    note_lbl.set_wrap(True)
+    outer.append(note_lbl)
+
     step_lbl = Gtk.Label(label="Checking system requirements…", xalign=0)
     step_lbl.add_css_class("heading")
     step_lbl.set_wrap(True)

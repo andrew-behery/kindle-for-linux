@@ -34,6 +34,11 @@ The first open shows a setup window: it downloads Google's Android emulator and 
 sign in.** No Google account, no Play Store, no password for your computer: everything stays in
 the Flatpak's own folder.
 
+**The first open is slow, but only once.** Setup takes a few minutes (about 3 on a fast
+connection; most of it is the download). After that, Kindle opens in about 20 seconds the first
+time after you log in, while Android starts, and in about a second every other time (see
+[Use](#use)).
+
 *Prefer a file? Each [release](https://github.com/andrew-behery/kindle-for-linux/releases) has the
 `.flatpak` bundle: `flatpak install --user kindle-for-linux-<version>-x86_64.flatpak`. It sets up
 updates the same way. ([Changelog](CHANGELOG.md).)*
@@ -99,8 +104,9 @@ happens in a separate window showing Android's own screen.
 Open **Kindle** from your app menu. Its menu entry also has **Sign in to Amazon**, **Run setup**
 and **Stop Android (free memory)**.
 
-- The first open after logging in starts Android in the background (about 20 s). After that,
-  Android stays loaded but paused while Kindle is closed, so it reopens in about a second.
+- The first open after logging in starts Android in the background (about 20 s, a bit longer in a
+  power-saving mode; the same after **Stop Android**). After that, Android stays loaded but paused
+  while Kindle is closed, so it reopens in about a second.
 - Kindle is light or dark like your desktop, and switches when your desktop does. It's read from
   the desktop portal, so it works on GNOME, KDE, Hyprland, Sway and others.
 - Kindle takes desktop keys and mouse buttons:
