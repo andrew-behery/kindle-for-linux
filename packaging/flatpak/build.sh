@@ -64,6 +64,11 @@ if [[ -n $gpg_key ]]; then
 fi
 
 mkdir -p "$dist" "$build_root"
+# A repository restored from git (the release workflow keeps the published one on the gh-pages
+# branch) lacks OSTree's empty directories, which git doesn't keep.
+if [[ -f $repo_dir/config ]]; then
+  mkdir -p "$repo_dir"/refs/{heads,remotes,mirrors} "$repo_dir"/{objects,state,extensions,tmp/cache}
+fi
 
 # Ensure Flathub remote and required GNOME runtime/SDK are available for --user builds.
 if ! flatpak remotes --columns=name 2>/dev/null | grep -qx flathub; then
