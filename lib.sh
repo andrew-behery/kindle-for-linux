@@ -380,9 +380,11 @@ emu_gpu() {
 }
 
 # Switch off Google and AOSP background apps Kindle never uses: saves ~600 MB of guest RSS and
-# prevents broadcast wakeups when Android unfreezes. Safe to run repeatedly (guarded by state).
+# prevents broadcast wakeups when Android unfreezes. And no "keeps stopping" dialogs: Android's
+# own screen is never shown (Pixel Launcher crashes on its tiny size), and such a dialog would
+# cover Kindle where sign-in finds Amazon's button. Safe to run repeatedly (guarded by state).
 ensure_emulator_trimmed() { # $1 = serial
-  [[ $(state_get android_trimmed) != 2 ]] || return 0
+  [[ $(state_get android_trimmed) != 3 ]] || return 0
   # shellcheck disable=SC2016
   kfl_adb -s "$1" shell '
     for pkg in \
@@ -402,8 +404,9 @@ ensure_emulator_trimmed() { # $1 = serial
       com.android.printspooler com.android.localtransport; do
       pm disable-user --user 0 "$pkg" >/dev/null 2>&1 || true
     done
+    settings put global hide_error_dialogs 1
   ' >/dev/null 2>&1 || return 0
-  state_set android_trimmed 2
+  state_set android_trimmed 3
 }
 
 # The emulator's download carries QEMU for every kind of guest CPU. Kindle's virtual device is

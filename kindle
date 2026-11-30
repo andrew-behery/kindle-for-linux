@@ -173,7 +173,7 @@ focused_app_on_display() { # $1 = display id
 # shows Amazon's sign-in page (after you signed out in Kindle, say), which Android blanks in this
 # window, close it so Kindle reopens in sign-in mode (see open_kindle). Uses Android's event log
 # rather than continuous polling, so reading a book costs zero CPU and zero dumpsys calls.
-watch_app() { # $1 = scrcpy pid, $2 = window log
+watch_app() { # $1 = scrcpy pid, $2 = window log, $3 = where this window's part of the log starts
   local disp="" seen=0 app lpid="" fd="" line adb
   adb=$(adb_bin)
   # shellcheck disable=SC2329
@@ -185,7 +185,8 @@ watch_app() { # $1 = scrcpy pid, $2 = window log
   trap 'exit 0' INT TERM HUP
 
   while kill -0 "$1" 2>/dev/null && [[ -z $disp ]]; do
-    disp=$(sed -n 's/.*\[server\] INFO: New display: .* (id=\([0-9]*\)).*/\1/p' "$2" 2>/dev/null | tail -n1)
+    # (Only this window's screen: a reopened window's log follows the one before.)
+    disp=$(tail -c +$((${3:-0} + 1)) "$2" 2>/dev/null | sed -n 's/.*\[server\] INFO: New display: .* (id=\([0-9]*\)).*/\1/p' | tail -n1)
     [[ -n $disp ]] || sleep 0.25
   done
   kill -0 "$1" 2>/dev/null || return 0
@@ -368,7 +369,7 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
     use_patched_server=1
   fi
 
-  local server=() extra=() adb_env=() screen reopen started drops=0 rdriver sw_retried=0 sign_ins=0
+  local server=() extra=() adb_env=() screen reopen started drops=0 rdriver sw_retried=0 sign_ins=0 log_off=0
   : >"$log" # this window's log; a reconnect (below) adds to it
   while :; do
     server=() extra=() adb_env=(HOME="$ADB_HOME" ADB="$abin")
@@ -434,6 +435,7 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
     rdriver=${KINDLE_RENDER_DRIVER:-$(state_get render_driver)}
     [[ -z $rdriver ]] || extra+=(--render-driver="$rdriver")
 
+    log_off=$(stat -c %s "$log" 2>/dev/null || echo 0)
     # stdbuf: scrcpy writes its log line by line (to a file it would hold lines back until exit).
     # No hover events or mipmaps: Kindle has no use for the one, and the picture is never scaled
     # down, so the other is wasted work.
@@ -446,7 +448,7 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
     if [[ $mode == sign-in ]]; then
       watch_sign_in "$_kfl_scrcpy_pid" 9>&- &
     else
-      watch_app "$_kfl_scrcpy_pid" "$log" 9>&- &
+      watch_app "$_kfl_scrcpy_pid" "$log" "$log_off" 9>&- &
     fi
     _kfl_watcher_pid=$!
     rc=0
@@ -489,12 +491,10 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
       if ((prep == 0)); then
         mode=sign-in
         continue
-      elif ((prep == 1)); then
-        state_set signed_in_emulator 1 # no sign-in page after all
-        restore_main_screen keep-density
-        continue
       fi
-      # No secure screen possible here: sign in in Android's own window instead.
+      # Kindle did show its sign-in page, so it isn't signed in, even if Amazon's sign-in button
+      # couldn't be found (prep 1); or no secure screen is possible here (prep 2): sign in in
+      # Android's own window instead.
       restore_main_screen
       trap - EXIT TERM HUP INT
       pkill -P "$_kfl_color_pid" 2>/dev/null || true
@@ -524,12 +524,15 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
     break
   done
   [[ $mode != sign-in ]] || restore_main_screen # closed before signing in
-  # Kindle's window size as it closed (its last picture, in real pixels): the next sign-in screen
-  # is made this size, so it fits the window (see sign_in_size).
+  # Kindle's window size as it opened (its first picture after the screen took the window's
+  # size, in real pixels; not a later fullscreen): the next sign-in screen is made this size, so
+  # it fits the window (see sign_in_size).
   if [[ $mode == normal ]]; then
-    local last
-    last=$(grep -a -o 'Texture: [0-9]*x[0-9]*' "$log" 2>/dev/null | tail -n1 | cut -d' ' -f2 || true)
-    [[ ! $last =~ ^[0-9]+x[0-9]+$ ]] || state_set window_px "$last"
+    local first
+    first=$(tail -c +$((log_off + 1)) "$log" 2>/dev/null | awk '
+      /\[server\] INFO: New display: / { if (match($0, /[0-9]+x[0-9]+\//)) nd = substr($0, RSTART, RLENGTH - 1) }
+      /INFO: Texture: / { if ($NF != nd) { print $NF; exit } }' || true)
+    [[ ! $first =~ ^[0-9]+x[0-9]+$ ]] || state_set window_px "$first"
   fi
   # 0 = window closed. Anything else means Android dropped the connection or scrcpy failed.
   ((rc == 0)) || fail "Kindle's window closed unexpectedly." "Details are in ${log/#$HOME/\~}."
