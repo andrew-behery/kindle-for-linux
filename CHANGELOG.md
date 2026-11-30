@@ -2,6 +2,13 @@
 
 All notable changes to Kindle for Linux are documented here.
 
+## [v0.2.3] - 2026-11-30
+
+### Improved
+- **You know how long Kindle takes to open.** Setup's window, the README and the install page now say that the first open is slow only once (setup takes a few minutes, mostly its 2 GB download), and that afterwards Kindle opens in about 20 seconds the first time after you log in, while Android starts, and in about a second every other time.
+
+**Full Changelog**: https://github.com/andrew-behery/kindle-for-linux/compare/v0.2.2...v0.2.3
+
 ## [v0.2.2] - 2026-11-30
 
 *(v0.2.1 was tagged, but its release stopped before publishing anything: the Flatpak repository, restored from git, lacked OSTree's empty directories. v0.2.2 is the same changes with that fixed.)*
