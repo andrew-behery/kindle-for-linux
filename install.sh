@@ -176,6 +176,7 @@ else
   echo "$EMU_VERSION" >"$EMU_SDK/emulator/kindle-for-linux.version"
   rm -f "$CACHE_DIR/$EMU_ZIP"
 fi
+emu_prune
 if [[ $(cat "$EMU_SDK/$EMU_IMAGE_DIR/kindle-for-linux.version" 2>/dev/null) == "$EMU_IMAGE_VERSION" ]]; then
   note "Android 15 ($EMU_IMAGE_VERSION) is already installed."
 else

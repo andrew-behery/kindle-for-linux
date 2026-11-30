@@ -383,6 +383,15 @@ ensure_emulator_trimmed() { # $1 = serial
   state_set android_trimmed 2
 }
 
+# The emulator's download carries QEMU for every kind of guest CPU. Kindle's virtual device is
+# x86_64, so the ARM, 32-bit x86 and RISC-V builds (~170 MB) are never used: remove them.
+emu_prune() {
+  local f
+  for f in "$EMU_SDK"/emulator/qemu/linux-x86_64/qemu-system-{aarch64,armel,i386,riscv64}{,-headless}; do
+    [[ ! -e $f ]] || rm -f "$f"
+  done
+}
+
 _emu_launch() { # $1 = gpu mode, $2 = ram_mb, $3 = log, rest = window flags
   local gpu=$1 ram_mb=$2 log=$3 audio=(-no-audio)
   shift 3
@@ -429,8 +438,9 @@ emu_start() { # $1 = seconds to wait for the boot; EMU_WINDOW=1 shows the emulat
       sed -i "s/^hw\\.ramSize=.*/hw.ramSize=$ram_mb/" "$cfg"
     fi
     : >"$log"
+    emu_prune # (for installs set up before it was part of setup)
     # A full boot every time: snapshots would have to be saved on every exit, which takes
-    # 20-40 s and is cut short at logout.
+    # 20-40 s and is cut short at logout, and an old snapshot would roll Android's data back.
     _emu_launch "$gpu" "$ram_mb" "$log" "${window[@]}"
   elif [[ $(emu_state) == FROZEN ]]; then
     emu_console avd start >/dev/null
@@ -508,7 +518,15 @@ android_connect() {
   done
   if emu_console redir list | grep -qE "(^|[[:space:]])tcp:${EMU_ADB_TCP_PORT}[[:space:]]" ||
     [[ $(emu_console redir add "tcp:$EMU_ADB_TCP_PORT:5555") == *OK* ]]; then
-    HOME=$ADB_HOME timeout 5 "$adb" connect "$EMU_ADB_TCP" >/dev/null 2>&1 9>&- || true
+    # Right after a boot, Android's network (where the forwarded port leads) comes up a moment
+    # after boot_completed, and until then `adb connect` hangs for its whole timeout. So wait for
+    # eth0's address first (over the emulator's own link), which takes a second or two.
+    local net_deadline=$((SECONDS + 8))
+    until ADB_TIMEOUT=3 kfl_adb -s "$EMU_SERIAL" shell ip -4 addr show eth0 2>/dev/null | grep -q 'inet '; do
+      ((SECONDS < net_deadline)) || break
+      sleep 0.2
+    done
+    HOME=$ADB_HOME timeout 3 "$adb" connect "$EMU_ADB_TCP" >/dev/null 2>&1 9>&- || true
     if [[ $(HOME=$ADB_HOME timeout 5 "$adb" -s "$EMU_ADB_TCP" get-state 2>/dev/null 9>&- || true) == device ]]; then
       echo "$EMU_ADB_TCP"
       return 0
