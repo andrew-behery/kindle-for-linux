@@ -52,8 +52,13 @@ update source. New versions then arrive with everything else:
 
 Your books, sign-in and settings are kept across updates.
 
-**Coming from version 0.1.x?** Those bundles didn't know where updates come from. Install once
-from the `.flatpakref` above with `--reinstall` added; your Android, books and sign-in are kept.
+**Coming from version 0.1.x?** Those bundles didn't know where updates come from. Switch once;
+your Android, books and sign-in are kept (only `--delete-data` would remove them):
+
+```sh
+flatpak uninstall --user io.github.andrew_behery.KindleForLinux
+flatpak install --user --from https://andrew-behery.github.io/kindle-for-linux/kindle-for-linux.flatpakref
+```
 
 ## How setup works
 
