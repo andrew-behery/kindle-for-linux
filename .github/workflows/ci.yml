@@ -6,181 +6,43 @@ on:
   pull_request:
 
 jobs:
-  lint-and-build:
+  lint-and-test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: Check shell scripts and Python helpers
         run: |
-          bash -n install.sh kindle lib.sh uninstall.sh verify.sh scrcpy-server/adb-system scrcpy-server/build.sh packaging/build.sh packaging/flatpak/build.sh tests/run.sh
-          sh -n scrcpy-server/kfl-scrcpy-server
+          bash -n install.sh kindle lib.sh uninstall.sh verify.sh scrcpy-server/build.sh packaging/flatpak/build.sh tests/run.sh
           python3 -m py_compile apkcert.py apkicon.py getkindle.py packaging/flatpak/kfl-flatpak-app.py packaging/flatpak/notify-send-portal
-          shellcheck -x install.sh kindle lib.sh uninstall.sh verify.sh scrcpy-server/adb-system packaging/build.sh packaging/flatpak/build.sh tests/run.sh
-          shellcheck -s sh scrcpy-server/kfl-scrcpy-server
+          shellcheck -x install.sh kindle lib.sh uninstall.sh verify.sh packaging/flatpak/build.sh tests/run.sh
 
       - name: Run unit and CLI tests
         run: ./tests/run.sh
 
-      - name: Install nfpm
-        run: |
-          curl -fsSL https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm_2.49.0_Linux_x86_64.tar.gz \
-            | sudo tar -xz -C /usr/local/bin nfpm
-
-      - name: Build release artifacts
-        run: ./packaging/build.sh
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: packages
-          path: dist/
-
-  test-deb:
-    needs: lint-and-build
+  flatpak:
+    needs: lint-and-test
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        image:
-          - ubuntu:22.04
-          - ubuntu:24.04
-          - debian:12
-          - debian:13
-    container: ${{ matrix.image }}
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: packages
-          path: dist/
-      - name: Install and smoke-test .deb on ${{ matrix.image }}
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends ./dist/kindle-for-linux_*.deb desktop-file-utils
-          desktop-file-validate /usr/share/applications/kindle-for-linux.desktop
-          test -f /usr/share/icons/hicolor/scalable/apps/kindle-for-linux.svg
-          test -f /usr/share/licenses/kindle-for-linux/LICENSE
-          kindle-for-linux --version
-          kindle-for-linux --help
-          kindle-for-linux --status
-          kindle-for-linux --stop
-          kindle-for-linux --diagnostics
-          useradd -m tester
-          su -s /bin/bash tester -c 'kindle-for-linux --version && kindle-for-linux --status && kindle-for-linux --diagnostics >/dev/null'
-          apt-get remove -y kindle-for-linux
-          ! test -e /usr/bin/kindle-for-linux
-          ! test -e /usr/share/kindle-for-linux
+      - uses: actions/checkout@v4
 
-  test-rpm-fedora:
-    needs: lint-and-build
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        image:
-          - fedora:41
-          - fedora:latest
-    container: ${{ matrix.image }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: packages
-          path: dist/
-      - name: Install and smoke-test .rpm on ${{ matrix.image }}
+      - name: Install Flatpak build tools
         run: |
-          dnf install -y ./dist/kindle-for-linux-*.rpm desktop-file-utils shadow-utils util-linux
-          desktop-file-validate /usr/share/applications/kindle-for-linux.desktop
-          test -f /usr/share/icons/hicolor/scalable/apps/kindle-for-linux.svg
-          test -f /usr/share/licenses/kindle-for-linux/LICENSE
-          kindle-for-linux --version
-          kindle-for-linux --help
-          kindle-for-linux --status
-          kindle-for-linux --stop
-          kindle-for-linux --diagnostics
-          useradd -m tester
-          su -s /bin/bash tester -c 'kindle-for-linux --version && kindle-for-linux --status && kindle-for-linux --diagnostics >/dev/null'
-          dnf remove -y kindle-for-linux
-          ! test -e /usr/bin/kindle-for-linux
-          ! test -e /usr/share/kindle-for-linux
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder desktop-file-utils appstream
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
-  test-rpm-opensuse:
-    needs: lint-and-build
-    runs-on: ubuntu-latest
-    container: opensuse/tumbleweed
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: packages
-          path: dist/
-      - name: Install and smoke-test .rpm on openSUSE Tumbleweed
+      - name: Validate Flatpak metadata
         run: |
-          zypper --non-interactive install --allow-unsigned-rpm ./dist/kindle-for-linux-*.rpm desktop-file-utils shadow
-          desktop-file-validate /usr/share/applications/kindle-for-linux.desktop
-          test -f /usr/share/icons/hicolor/scalable/apps/kindle-for-linux.svg
-          test -f /usr/share/licenses/kindle-for-linux/LICENSE
-          kindle-for-linux --version
-          kindle-for-linux --help
-          kindle-for-linux --status
-          kindle-for-linux --stop
-          kindle-for-linux --diagnostics
-          useradd -m tester
-          su -s /bin/bash tester -c 'kindle-for-linux --version && kindle-for-linux --status && kindle-for-linux --diagnostics >/dev/null'
-          zypper --non-interactive remove kindle-for-linux
-          ! test -e /usr/bin/kindle-for-linux
-          ! test -e /usr/share/kindle-for-linux
+          desktop-file-validate packaging/flatpak/io.github.andrew_behery.KindleForLinux.desktop
+          appstreamcli validate --no-net packaging/flatpak/io.github.andrew_behery.KindleForLinux.metainfo.xml
 
-  test-aur-arch:
-    needs: lint-and-build
-    runs-on: ubuntu-latest
-    container: archlinux:latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: packages
-          path: dist/
-      - name: Build and smoke-test PKGBUILD on Arch Linux
+      - name: Build and smoke-test the Flatpak
         run: |
-          pacman -Syu --noconfirm --needed base-devel python curl unzip procps-ng gawk desktop-file-utils
-          useradd -m builder
-          mkdir -p /tmp/aur
-          cp dist/PKGBUILD dist/kindle-for-linux-*.tar.gz /tmp/aur/
-          chown -R builder:builder /tmp/aur
-          su - builder -c 'cd /tmp/aur && makepkg -f --noconfirm'
-          pacman -U --noconfirm /tmp/aur/kindle-for-linux-*.pkg.tar.zst
-          desktop-file-validate /usr/share/applications/kindle-for-linux.desktop
-          test -f /usr/share/icons/hicolor/scalable/apps/kindle-for-linux.svg
-          test -f /usr/share/licenses/kindle-for-linux/LICENSE
-          kindle-for-linux --version
-          kindle-for-linux --help
-          kindle-for-linux --status
-          kindle-for-linux --stop
-          su - builder -c 'kindle-for-linux --version && kindle-for-linux --status && kindle-for-linux --diagnostics >/dev/null'
-          pacman -R --noconfirm kindle-for-linux
-          ! test -e /usr/bin/kindle-for-linux
-          ! test -e /usr/share/kindle-for-linux
-
-  test-tarball:
-    needs: lint-and-build
-    runs-on: ubuntu-latest
-    container: ubuntu:24.04
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: packages
-          path: dist/
-      - name: Smoke-test universal release tarball
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends python3 curl unzip ca-certificates procps
-          useradd -m tester
-          mkdir -p /tmp/tarball
-          tar -xzf dist/kindle-for-linux-*.tar.gz -C /tmp/tarball
-          chown -R tester:tester /tmp/tarball
-          su -s /bin/bash tester -c '
-            dir=$(echo /tmp/tarball/kindle-for-linux-*)
-            "$dir/kindle" --version
-            "$dir/kindle" --help >/dev/null
-            "$dir/kindle" --status
-            "$dir/kindle" --stop
-            "$dir/kindle" --diagnostics >/dev/null
-          '
+          ./packaging/flatpak/build.sh
+          flatpak install --user -y --noninteractive ./dist/kindle-for-linux-*-x86_64.flatpak
+          for arg in --version --status --diagnostics; do
+            env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
+              flatpak run io.github.andrew_behery.KindleForLinux "$arg" >/dev/null
+          done
+          flatpak run --command=/app/lib/kindle-for-linux/scrcpy/scrcpy io.github.andrew_behery.KindleForLinux --version | head -n1

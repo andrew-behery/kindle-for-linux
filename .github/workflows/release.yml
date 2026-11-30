@@ -1,5 +1,13 @@
 name: Release
 
+# On a version tag: test, build the Flatpak into the signed Flatpak repository that GitHub Pages
+# serves (https://andrew-behery.github.io/kindle-for-linux/), and publish a GitHub Release with the
+# bundle and the .flatpakref. Installing either adds that repository, so `flatpak update` (or a
+# software center) brings every later release.
+#
+# Needs the repository secret FLATPAK_GPG_PRIVATE_KEY: the private half of
+# packaging/flatpak/kindle-for-linux-repo.gpg, ASCII-armored.
+
 on:
   push:
     tags:
@@ -8,8 +16,15 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: flatpak-repository
+  cancel-in-progress: false
+
+env:
+  REPO_URL: https://andrew-behery.github.io/kindle-for-linux/repo/
+
 jobs:
-  build:
+  release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,84 +38,6 @@ jobs:
       - name: Run unit and CLI tests
         run: ./tests/run.sh
 
-      - name: Install nfpm
-        run: |
-          curl -fsSL https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm_2.49.0_Linux_x86_64.tar.gz \
-            | sudo tar -xz -C /usr/local/bin nfpm
-
-      - name: Build release packages
-        run: ./packaging/build.sh
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-packages
-          path: dist/
-
-  test-ubuntu:
-    needs: build
-    runs-on: ubuntu-latest
-    container: ubuntu:24.04
-    steps:
-      - uses: actions/download-artifact@v4
-        with: { name: release-packages, path: dist/ }
-      - run: |
-          apt-get update && apt-get install -y ./dist/kindle-for-linux_*.deb
-          kindle-for-linux --version && kindle-for-linux --status && kindle-for-linux --diagnostics >/dev/null
-
-  test-fedora:
-    needs: build
-    runs-on: ubuntu-latest
-    container: fedora:41
-    steps:
-      - uses: actions/download-artifact@v4
-        with: { name: release-packages, path: dist/ }
-      - run: |
-          dnf install -y ./dist/kindle-for-linux-*.rpm
-          kindle-for-linux --version && kindle-for-linux --status && kindle-for-linux --diagnostics >/dev/null
-
-  test-opensuse:
-    needs: build
-    runs-on: ubuntu-latest
-    container: opensuse/tumbleweed
-    steps:
-      - uses: actions/download-artifact@v4
-        with: { name: release-packages, path: dist/ }
-      - run: |
-          zypper --non-interactive install --allow-unsigned-rpm ./dist/kindle-for-linux-*.rpm
-          kindle-for-linux --version && kindle-for-linux --status && kindle-for-linux --diagnostics >/dev/null
-
-  build-arch:
-    needs: build
-    runs-on: ubuntu-latest
-    container: archlinux:latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with: { name: release-packages, path: dist/ }
-      - name: Build and smoke-test Arch package
-        run: |
-          pacman -Syu --noconfirm --needed base-devel python curl unzip procps-ng gawk
-          useradd -m builder
-          mkdir -p /tmp/aur
-          cp dist/PKGBUILD dist/kindle-for-linux-*.tar.gz /tmp/aur/
-          chown -R builder:builder /tmp/aur
-          su - builder -c 'cd /tmp/aur && makepkg -f --noconfirm'
-          pacman -U --noconfirm /tmp/aur/kindle-for-linux-*.pkg.tar.zst
-          kindle-for-linux --version && kindle-for-linux --status && kindle-for-linux --diagnostics >/dev/null
-          pacman -R --noconfirm kindle-for-linux
-          mkdir -p arch-dist
-          cp /tmp/aur/kindle-for-linux-*.pkg.tar.zst arch-dist/
-      - uses: actions/upload-artifact@v4
-        with:
-          name: arch-packages
-          path: arch-dist/
-
-  build-flatpak:
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
       - name: Install Flatpak build tools
         run: |
           sudo apt-get update
@@ -112,37 +49,66 @@ jobs:
           desktop-file-validate packaging/flatpak/io.github.andrew_behery.KindleForLinux.desktop
           appstreamcli validate --no-net packaging/flatpak/io.github.andrew_behery.KindleForLinux.metainfo.xml
 
-      - name: Build and smoke-test Flatpak bundle
+      - name: Import the repository signing key
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
         run: |
-          ./packaging/flatpak/build.sh
+          test -n "$GPG_PRIVATE_KEY" || { echo "The FLATPAK_GPG_PRIVATE_KEY secret is missing." >&2; exit 1; }
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          key=$(gpg --list-secret-keys --with-colons | awk -F: '$1 == "fpr" { print $10; exit }')
+          # It must be the key whose public half users already trust (in the .flatpakref).
+          published=$(gpg --show-keys --with-colons packaging/flatpak/kindle-for-linux-repo.gpg | awk -F: '$1 == "fpr" { print $10; exit }')
+          test "$key" = "$published" || { echo "Signing key $key isn't the published key $published." >&2; exit 1; }
+          echo "GNUPGHOME=$GNUPGHOME" >>"$GITHUB_ENV"
+          echo "GPG_KEY_ID=$key" >>"$GITHUB_ENV"
+
+      - name: Fetch the published Flatpak repository
+        run: |
+          # The repository lives on the gh-pages branch; new builds go on top of what's there.
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null; then
+            git clone --quiet --depth 1 --branch gh-pages "https://github.com/$GITHUB_REPOSITORY.git" site
+            rm -rf site/.git
+          else
+            mkdir site
+          fi
+
+      - name: Build into the signed repository and export the bundle
+        run: |
+          ./packaging/flatpak/build.sh --repo site/repo --gpg-sign "$GPG_KEY_ID" \
+            --gpg-homedir "$GNUPGHOME" --repo-url "$REPO_URL"
+
+      - name: Smoke-test the bundle and the repository
+        run: |
           flatpak install --user -y --noninteractive ./dist/kindle-for-linux-*-x86_64.flatpak
-          env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
-            flatpak run io.github.andrew_behery.KindleForLinux --version
-          env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
-            flatpak run io.github.andrew_behery.KindleForLinux --status
-          env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
-            flatpak run io.github.andrew_behery.KindleForLinux --diagnostics >/dev/null
-          mkdir -p flatpak-dist
-          cp dist/kindle-for-linux-*-x86_64.flatpak flatpak-dist/
+          for arg in --version --status --diagnostics; do
+            env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
+              flatpak run io.github.andrew_behery.KindleForLinux "$arg" >/dev/null
+          done
+          # The bundle's update source is the published repository.
+          flatpak remotes --user --columns=url | grep -qxF "$REPO_URL"
+          # The repository's signed summary lists this build.
+          flatpak remote-add --user --gpg-import=packaging/flatpak/kindle-for-linux-repo.gpg \
+            kfl-local "file://$PWD/site/repo"
+          flatpak remote-ls --user kfl-local | grep -q io.github.andrew_behery.KindleForLinux
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: flatpak-packages
-          path: flatpak-dist/
+      - name: Publish the Flatpak repository (gh-pages)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf site/repo/tmp site/repo/.lock
+          cp packaging/flatpak/kindle-for-linux.flatpakref packaging/flatpak/kindle-for-linux.flatpakrepo \
+            packaging/flatpak/kindle-for-linux-repo.gpg packaging/flatpak/site/index.html site/
+          touch site/.nojekyll
+          # One commit, replaced each release: the repository keeps its own last few versions.
+          cd site
+          git init --quiet --initial-branch=gh-pages
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet -m "Flatpak repository: Kindle for Linux $GITHUB_REF_NAME"
+          git push --quiet --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages
 
-  publish:
-    needs: [build, test-ubuntu, test-fedora, test-opensuse, build-arch, build-flatpak]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: release-packages, path: dist/ }
-      - uses: actions/download-artifact@v4
-        with: { name: arch-packages, path: dist/ }
-      - uses: actions/download-artifact@v4
-        with: { name: flatpak-packages, path: dist/ }
-      - name: Refresh SHA256SUMS
-        run: (cd dist && sha256sum kindle-for-linux* >SHA256SUMS)
       - name: Extract release notes from CHANGELOG.md
         run: |
           python3 - <<'PY'
@@ -155,18 +121,15 @@ jobs:
                   with open("/tmp/release-notes.md", "w", encoding="utf-8") as f:
                       f.write(m.group(1).strip() + "\n")
           PY
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ -s /tmp/release-notes.md ]]; then
-            gh release create "$GITHUB_REF_NAME" dist/* \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "Kindle for Linux $GITHUB_REF_NAME" \
-              --notes-file /tmp/release-notes.md
-          else
-            gh release create "$GITHUB_REF_NAME" dist/* \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "Kindle for Linux $GITHUB_REF_NAME" \
-              --generate-notes
-          fi
+          mkdir -p out
+          cp dist/kindle-for-linux-*-x86_64.flatpak packaging/flatpak/kindle-for-linux.flatpakref out/
+          (cd out && sha256sum * >SHA256SUMS)
+          notes=(--generate-notes)
+          [[ ! -s /tmp/release-notes.md ]] || notes=(--notes-file /tmp/release-notes.md)
+          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" \
+            --title "Kindle for Linux $GITHUB_REF_NAME" "${notes[@]}"

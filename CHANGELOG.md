@@ -2,6 +2,23 @@
 
 All notable changes to Kindle for Linux are documented here.
 
+## [v0.2.0] - 2026-11-30
+
+### Changed
+- **Kindle for Linux is a Flatpak only.** The `.deb`, `.rpm`, AUR/Arch and tarball packages and the Waydroid backend are gone. Waydroid needed binder, root changes to the host (Waydroid itself, its images, firewall rules for ufw/firewalld, a systemd service, an ARM translation layer, an init service in its overlay) and a second code path, and couldn't run in a Flatpak. The Flatpak runs Android in Google's emulator inside its own folder: nothing on the host changes, and no password is needed. To move over, run `kindle-for-linux --uninstall` (it undoes the old install's system changes), remove the package, and install the Flatpak.
+
+### Added
+- **Automatic updates.** Kindle for Linux now has its own signed Flatpak repository on GitHub Pages (`https://andrew-behery.github.io/kindle-for-linux/repo/`). Install with `flatpak install --user --from https://andrew-behery.github.io/kindle-for-linux/kindle-for-linux.flatpakref`; installing it (or a release's `.flatpak` bundle, which now records the repository) adds the repository as the update source, so `flatpak update`, GNOME Software and KDE Discover bring new versions. 0.1.x bundles didn't: reinstall once from the `.flatpakref` (your Android, books and sign-in are kept).
+
+### Improved
+- **Opens about 3 s sooner after a cold start** (Android off: 21.5-22.7 s -> 18.4-19.4 s measured on a Ryzen 7 4700U). Right after boot, Android's network comes up a moment later, and `adb connect` to the forwarded adbd port hung for its whole 5 s timeout before falling back to the emulator's own link, which can drop under load. It now waits for the network (1-2 s) and connects, so the first window also gets the reliable link.
+- **170 MB less disk:** the emulator's ARM, 32-bit x86 and RISC-V QEMU builds, never used by the x86_64 device, are removed (also from existing installs, at the next start).
+
+### Fixed
+- The Flatpak app's own setup check needed a state key the new setup no longer writes; a fresh install would have gone back to setup on every open.
+
+**Full Changelog**: https://github.com/andrew-behery/kindle-for-linux/compare/v0.1.11...v0.2.0
+
 ## [v0.1.11] - 2026-11-30
 
 ### Fixed
