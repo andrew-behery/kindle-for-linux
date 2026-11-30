@@ -27,7 +27,7 @@ Install a package or Flatpak from the [Releases](https://github.com/andrew-beher
 
 **Arch Linux:**
 ```sh
-curl -fL https://github.com/andrew-behery/kindle-for-linux/releases/download/v0.1.8/kindle-for-linux-0.1.8-1-any.pkg.tar.zst -o /tmp/kindle-for-linux.pkg.tar.zst
+curl -fL https://github.com/andrew-behery/kindle-for-linux/releases/download/v0.1.9/kindle-for-linux-0.1.9-1-any.pkg.tar.zst -o /tmp/kindle-for-linux.pkg.tar.zst
 sudo pacman -U /tmp/kindle-for-linux.pkg.tar.zst
 kindle-for-linux --setup
 ```
@@ -35,27 +35,27 @@ kindle-for-linux --setup
 
 **Debian, Ubuntu, Linux Mint:**
 ```sh
-curl -fL https://github.com/andrew-behery/kindle-for-linux/releases/download/v0.1.8/kindle-for-linux_0.1.8_all.deb -o /tmp/kindle-for-linux.deb
+curl -fL https://github.com/andrew-behery/kindle-for-linux/releases/download/v0.1.9/kindle-for-linux_0.1.9_all.deb -o /tmp/kindle-for-linux.deb
 sudo apt install /tmp/kindle-for-linux.deb
 kindle-for-linux --setup
 ```
 
 **Fedora:**
 ```sh
-sudo dnf install https://github.com/andrew-behery/kindle-for-linux/releases/download/v0.1.8/kindle-for-linux-0.1.8-1.noarch.rpm
+sudo dnf install https://github.com/andrew-behery/kindle-for-linux/releases/download/v0.1.9/kindle-for-linux-0.1.9-1.noarch.rpm
 kindle-for-linux --setup
 ```
 
 **openSUSE:**
 ```sh
-curl -fL https://github.com/andrew-behery/kindle-for-linux/releases/download/v0.1.8/kindle-for-linux-0.1.8-1.noarch.rpm -o /tmp/kindle-for-linux.rpm
+curl -fL https://github.com/andrew-behery/kindle-for-linux/releases/download/v0.1.9/kindle-for-linux-0.1.9-1.noarch.rpm -o /tmp/kindle-for-linux.rpm
 sudo zypper install /tmp/kindle-for-linux.rpm
 kindle-for-linux --setup
 ```
 
 **Flatpak (x86_64, emulator backend):**
 ```sh
-curl -fL https://github.com/andrew-behery/kindle-for-linux/releases/download/v0.1.8/kindle-for-linux-0.1.8-x86_64.flatpak -o /tmp/kindle-for-linux.flatpak
+curl -fL https://github.com/andrew-behery/kindle-for-linux/releases/download/v0.1.9/kindle-for-linux-0.1.9-x86_64.flatpak -o /tmp/kindle-for-linux.flatpak
 flatpak install --user /tmp/kindle-for-linux.flatpak
 flatpak run io.github.andrew_behery.KindleForLinux
 ```

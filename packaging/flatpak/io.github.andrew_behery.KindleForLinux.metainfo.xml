@@ -30,6 +30,15 @@
   </categories>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.1.9" date="2026-11-30">
+      <description>
+        <p>Fixed Flatpak setup hanging at "Starting Android" on Wayland desktops.</p>
+        <ul>
+          <li>The Flatpak now has X11 access, which the Android emulator's GPU renderer and sign-in window need, even on Wayland.</li>
+          <li>If the emulator can't start its GPU renderer, setup switches to software rendering right away instead of waiting five minutes and failing.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.8" date="2026-11-29">
       <description>
         <p>Added x86_64 Flatpak support using the sandboxed Android emulator backend.</p>
