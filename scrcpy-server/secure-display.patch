@@ -690,7 +690,7 @@ index 7933ea7..a2231d7 100644
                  // ignore
              }
 diff --git i/server/src/main/java/com/genymobile/scrcpy/video/NewDisplayCapture.java w/server/src/main/java/com/genymobile/scrcpy/video/NewDisplayCapture.java
-index 5ed4c73..0df2a36 100644
+index 5ed4c73..29c8d6c 100644
 --- i/server/src/main/java/com/genymobile/scrcpy/video/NewDisplayCapture.java
 +++ w/server/src/main/java/com/genymobile/scrcpy/video/NewDisplayCapture.java
 @@ -1,6 +1,7 @@
@@ -709,6 +709,24 @@ index 5ed4c73..0df2a36 100644
      private static final int VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH = 1 << 6;
      private static final int VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT = 1 << 7;
      private static final int VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 << 8;
+@@ -134,7 +136,7 @@ public class NewDisplayCapture extends SurfaceCapture {
+         if (virtualDisplay == null) {
+             if (flexDisplay) {
+                 assert displaySize != null;
+-                displaySize = displaySize.constrain(videoConstraints, false);
++                displaySize = constrainFlex(displaySize, videoConstraints);
+             } else {
+                 if (displaySize == null) {
+                     assert !flexDisplay;
+@@ -159,7 +161,7 @@ public class NewDisplayCapture extends SurfaceCapture {
+             displayRotation = displayInfo.getRotation();
+             displaySize = displayInfo.getSize();
+             if (flexDisplay) {
+-                displaySize = displaySize.constrain(videoConstraints, false);
++                displaySize = constrainFlex(displaySize, videoConstraints);
+             } else {
+                 // Align the physical display size to avoid unnecessary mismatches with the output size
+                 displaySize = displaySize.align(videoConstraints.getAlignment());
 @@ -221,6 +223,11 @@ public class NewDisplayCapture extends SurfaceCapture {
              if (vdSystemDecorations) {
                  flags |= VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS;
@@ -721,6 +739,48 @@ index 5ed4c73..0df2a36 100644
              if (Build.VERSION.SDK_INT >= AndroidVersions.API_33_ANDROID_13) {
                  flags |= VIRTUAL_DISPLAY_FLAG_TRUSTED
                          | VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP
+@@ -320,6 +327,23 @@ public class NewDisplayCapture extends SurfaceCapture {
+         return true;
+     }
+ 
++    /**
++     * Kindle for Linux: a flex display's size, fitted to the video constraints, with an even height.
++     * Android 15's software VP8/VP9 encoder (C2SoftVpxEnc) converts each frame to YUV with the
++     * chroma planes placed after the height rounded up to even, but its libvpx reads them after the
++     * exact height. With an odd height, the chroma comes out a row late: a green band along the top
++     * and colors offset from the picture. The height is rounded up, not down: the client draws a
++     * flex display unscaled, so the extra row is cut off at the bottom of the window, where rounding
++     * down would move the whole picture by half a pixel and blur it.
++     */
++    private static Size constrainFlex(Size size, VideoConstraints constraints) {
++        size = size.constrain(constraints, false);
++        if ((size.getHeight() & 1) != 0) {
++            size = new Size(size.getWidth(), size.getHeight() + 1);
++        }
++        return size;
++    }
++
+     private static int scaleDpi(Size initialSize, int initialDpi, Size size) {
+         int den = initialSize.getMax();
+         int num = size.getMax();
+@@ -332,7 +356,7 @@ public class NewDisplayCapture extends SurfaceCapture {
+         }
+ 
+         VideoConstraints constraints = getVideoConstraints(); // synchronized
+-        Size newSize = new Size(width, height).constrain(constraints, false);
++        Size newSize = constrainFlex(new Size(width, height), constraints);
+         if (Ln.isEnabled(Ln.Level.VERBOSE)) {
+             Ln.v(getClass().getSimpleName() + ": requestResize(" + width + ", " + height + ")");
+             Ln.v(getClass().getSimpleName() + ": constrained size = " + newSize);
+@@ -355,7 +379,7 @@ public class NewDisplayCapture extends SurfaceCapture {
+ 
+     private synchronized void triggerResize(Size size) {
+         if (virtualDisplay != null) {
+-            size = size.constrain(videoConstraints, false); // in case the constraints have changed
++            size = constrainFlex(size, videoConstraints); // in case the constraints have changed
+             int displayId = virtualDisplay.getDisplay().getDisplayId();
+             DisplayInfo displayInfo = ServiceManager.getDisplayManager().getDisplayInfo(displayId);
+             @SuppressWarnings("checkstyle:HiddenField") // hides this.dpi on purpose
 diff --git i/server/src/main/java/com/genymobile/scrcpy/video/SurfaceEncoder.java w/server/src/main/java/com/genymobile/scrcpy/video/SurfaceEncoder.java
 index 539681b..b4986a3 100644
 --- i/server/src/main/java/com/genymobile/scrcpy/video/SurfaceEncoder.java

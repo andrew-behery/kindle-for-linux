@@ -2,6 +2,11 @@
 
 All notable changes to Kindle for Linux are documented here.
 
+## [Unreleased]
+
+### Fixed
+- **Green band along the top of Kindle's window, colors out of line with the picture:** whenever the window's height was an odd number of pixels, Android 15's software VP8 encoder (`C2SoftVpxEnc`) put the picture's color (chroma) planes where an even height would have them, while its libvpx read them one row earlier. The top four rows lost their blue component and showed green, and the rest of the colors sat a few pixels below the picture. It affected the emulator (the Flatpak and the native packages' emulator backend). The patched scrcpy server now rounds a flex display's height up to even; the client draws it unscaled, so the extra row is cut off at the bottom of the window and the picture stays pixel-exact. The sign-in screen's fixed size is even too, and with a distro scrcpy that can't use the patched server, Kindle asks scrcpy for even sizes (`--min-size-alignment=2`).
+
 ## [v0.1.10] - 2026-11-30
 
 ### Fixed

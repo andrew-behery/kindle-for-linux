@@ -175,7 +175,9 @@ prepare_sign_in() { # $1 = density
       >/dev/null 2>&1 || return 2
   fi
   local launch rc=0
-  sign_in_size="$((900 * $1 / 160))x$((1100 * $1 / 160))"
+  # Even height: Android 15's VP8 encoder shifts the colors of odd-height pictures (see
+  # constrainFlex in scrcpy-server/secure-display.patch).
+  sign_in_size="$((900 * $1 / 160))x$(((1100 * $1 / 160 + 1) / 2 * 2))"
   kfl_adb -s "$serial" shell "
     am force-stop '$KINDLE_PKG' >/dev/null 2>&1 || true
     wm size '$sign_in_size' >/dev/null 2>&1 || true
@@ -518,6 +520,12 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
       --max-fps="${KINDLE_MAX_FPS:-30}"
       --video-codec-options=i-frame-interval=1
     )
+    # Android 15's VP8 encoder shifts the colors of pictures with an odd height (a green band along
+    # the top). Our server rounds the height up to even; with another server, ask scrcpy for even
+    # sizes (rounded down, so slightly softer, but the right colors).
+    if ((!use_patched_server)) && [[ $mode != sign-in ]] && "$sbin" --help 2>/dev/null | grep -q -- '--min-size-alignment'; then
+      extra+=(--min-size-alignment=2)
+    fi
     # scrcpy 5+ defaults to VA-API hardware decoding, whose DMA-BUF/EGL import fails on X11 (and
     # some GPU/driver setups), leaving a blank or green window. Software decoding costs next to
     # nothing for static book pages. KINDLE_HWDEC overrides (e.g. vaapi or auto).

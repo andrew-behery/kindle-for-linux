@@ -2,7 +2,8 @@
 # Rebuild scrcpy-server-secure: scrcpy's own server, from its tagged source, with the changes in
 # secure-display.patch: when it runs as root, the virtual screen it creates is marked secure, so
 # windows Android would otherwise blank out of the picture (Amazon's sign-in page is FLAG_SECURE)
-# are shown. As root or not, it also survives fast window resizes on Android 14/15, and gives
+# are shown. As root or not, it also survives fast window resizes on Android 14/15, keeps the
+# picture's height even (Android 15's VP8 encoder shifts the colors of odd heights), and gives
 # Kindle desktop keyboard and mouse conventions (KindleInput.java: Ctrl+F, page turning with the
 # wheel and keys, Ctrl+=/- text size, right-click menus, Esc).
 #

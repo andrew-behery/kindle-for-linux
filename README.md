@@ -103,7 +103,8 @@ later, use the menu entry's **Sign in to Amazon** action or `kindle --sign-in`.
 Kindle's window uses scrcpy's own server with a few changes
 ([`scrcpy-server/secure-display.patch`](scrcpy-server/secure-display.patch), built from scrcpy's
 tagged source by [`scrcpy-server/build.sh`](scrcpy-server/build.sh)): Kindle's desktop keys and mouse
-buttons (`KindleInput.java`, see [Use](#use)), a fix for fast window resizes on Android 14/15, and a
+buttons (`KindleInput.java`, see [Use](#use)), a fix for fast window resizes on Android 14/15, an
+even picture height (Android 15's VP8 encoder shifts the colors of odd-height pictures), and a
 secure screen for signing in. Amazon marks its sign-in page as secure, and Android blanks secure
 pages out of screen captures, which is what Kindle's window shows. So for signing in, the server
 runs as Android's system user and marks its screen secure (on the emulator via `adb root`; on

@@ -159,6 +159,13 @@ assert_eq "display_real_pixels outside Flatpak" "1" \
 assert_eq "display_real_pixels respects KINDLE_REAL_PIXELS=0" "0" \
   "$(KINDLE_REAL_PIXELS=0 bash -c "source '$ROOT/lib.sh'; display_real_pixels")"
 
+# The checked-in server was rebuilt from the patch: it keeps flex displays at an even height
+# (Android 15's VP8 encoder shifts the colors of odd heights)
+assert_eq "secure-display.patch has the even-height fix" "1" \
+  "$(grep -c 'private static Size constrainFlex' "$ROOT/scrcpy-server/secure-display.patch")"
+assert_eq "scrcpy-server-secure is built with the even-height fix" "True" \
+  "$(python3 -I -c 'import sys, zipfile; print(b"constrainFlex" in zipfile.ZipFile(sys.argv[1]).read("classes.dex"))' "$ROOT/scrcpy-server/scrcpy-server-secure")"
+
 # desktop_color_scheme
 assert_eq "desktop_color_scheme portal dark" "dark" \
   "$(PATH="$STUB:$PATH" MOCK_PORTAL_OUT='(<uint32 1>,)' bash -c "source '$ROOT/lib.sh'; desktop_color_scheme")"
