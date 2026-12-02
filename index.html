@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kindle for Linux</title>
+<style>
+  :root { --bg: #fafafa; --fg: #1d1d1f; --muted: #5f6368; --code: #eef0f2; --link: #1a5fb4; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1b1b1d; --fg: #e8e8ea; --muted: #a0a3a8; --code: #2a2b2e; --link: #78aeed; }
+  }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.55 system-ui, sans-serif; }
+  main { max-width: 46rem; margin: 0 auto; padding: 2.5rem 1rem 3rem; }
+  h1 { margin: 0 0 .25rem; font-size: 1.9rem; }
+  p.lead { margin: 0 0 2rem; color: var(--muted); }
+  h2 { margin: 2rem 0 .5rem; font-size: 1.15rem; }
+  pre { background: var(--code); padding: .8rem 1rem; border-radius: 8px; overflow-x: auto; }
+  code { font: .92em/1.5 ui-monospace, monospace; }
+  a { color: var(--link); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Kindle for Linux</h1>
+  <p class="lead">The real Kindle Android app on Linux, in its own resizable window. A Flatpak.</p>
+
+  <h2>Install</h2>
+  <pre><code>flatpak install --user --from https://andrew-behery.github.io/kindle-for-linux/kindle-for-linux.flatpakref</code></pre>
+  <p>Then open <strong>Kindle</strong> from your app menu. The first open sets up Android
+  (about 2 GB to download) and asks you to sign in to Amazon. That first open is slow, but only
+  once: setup takes a few minutes. After that, a cold start takes about 20 seconds while Android
+  starts, and reopening while paused takes about a second.</p>
+
+  <h2>Updates</h2>
+  <p>Installing adds this Flatpak repository to your computer, so updates come with
+  <code>flatpak update</code>, or automatically through GNOME Software or KDE Discover.</p>
+
+  <h2>Requirements and more</h2>
+  <p>An x86_64 computer with hardware virtualization (KVM) and Flatpak. Instructions, the
+  <code>.flatpak</code> bundle, and the source are on
+  <a href="https://github.com/andrew-behery/kindle-for-linux">GitHub</a>.</p>
+</main>
+</body>
+</html>
