@@ -27,7 +27,10 @@ flatpak install --user --from https://andrew-behery.github.io/kindle-for-linux/k
 ```
 
 and open **Kindle** from your app menu. That's all: the GNOME runtime it runs on comes from
-[Flathub](https://flathub.org), which Flatpak adds by itself if it isn't set up yet.
+[Flathub](https://flathub.org), which Flatpak adds by itself if it isn't set up yet. If you just
+installed Flatpak for the first time (for example on Ubuntu or Debian), log out and back in once so
+**Kindle** shows up in your app menu — or launch it right away with
+`flatpak run io.github.andrew_behery.KindleForLinux`.
 
 The first open shows a setup window: it downloads Google's Android emulator and Android (about
 2 GB), sets them up, downloads the Kindle app and opens Amazon's sign-in. **All you do by hand is
@@ -35,8 +38,8 @@ sign in.** No Google account, no Play Store, no password for your computer: ever
 the Flatpak's own folder.
 
 **The first open is slow, but only once.** Setup takes a few minutes (about 3 on a fast
-connection; most of it is the download). After that, Kindle opens in about 20 seconds the first
-time after you log in, while Android starts, and in about a second every other time (see
+connection; most of it is the download). After that, a cold start (when Android isn't already
+running) takes about 20 seconds, and reopening while paused takes about a second (see
 [Use](#use)).
 
 *Prefer a file? Each [release](https://github.com/andrew-behery/kindle-for-linux/releases) has the
@@ -56,14 +59,6 @@ update source. New versions then arrive with everything else:
   `flatpak update --user --noninteractive`.
 
 Your books, sign-in and settings are kept across updates.
-
-**Coming from version 0.1.x?** Those bundles didn't know where updates come from. Switch once;
-your Android, books and sign-in are kept (only `--delete-data` would remove them):
-
-```sh
-flatpak uninstall --user io.github.andrew_behery.KindleForLinux
-flatpak install --user --from https://andrew-behery.github.io/kindle-for-linux/kindle-for-linux.flatpakref
-```
 
 ## How setup works
 
@@ -105,9 +100,9 @@ happens in a separate window showing Android's own screen.
 Open **Kindle** from your app menu. Its menu entry also has **Sign in to Amazon**, **Run setup**
 and **Stop Android (free memory)**.
 
-- The first open after logging in starts Android in the background (about 20 s, a bit longer in a
-  power-saving mode; the same after **Stop Android**). After that, Android stays loaded but paused
-  while Kindle is closed, so it reopens in about a second.
+- A cold start (after logging in, **Stop Android** / **Quit Kindle**, or automatic idle stop)
+  starts Android in the background (about 20 s, a bit longer in a power-saving mode). After that,
+  Android stays loaded but paused while Kindle is closed, so it reopens in about a second.
 - Paused, Android uses no CPU but still holds 2–3 GB of memory, so it never stays there unseen:
   - **With a tray** (KDE, Cinnamon, XFCE, Ubuntu, Omarchy, and other desktops whose panel or bar
     shows app icons), Kindle's icon is in it while Android is loaded. Click it to open Kindle;

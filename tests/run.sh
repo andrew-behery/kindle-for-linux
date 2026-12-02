@@ -73,8 +73,9 @@ assert_eq "display_mode wayland" "wayland" "$(env -u DISPLAY WAYLAND_DISPLAY=way
 assert_eq "display_mode x11" "x11" "$(env -u WAYLAND_DISPLAY DISPLAY=:0 bash -c "source '$ROOT/lib.sh'; display_mode")"
 assert_eq "display_mode none" "none" "$(env -u WAYLAND_DISPLAY -u DISPLAY bash -c "source '$ROOT/lib.sh'; display_mode")"
 
-# Emulator GPU mode: the host renderer draws through GLX, so no X display means SwiftShader
-assert_eq "emu_gpu without an X display is SwiftShader" "swiftshader_indirect" \
+# Emulator GPU mode: the host renderer draws through GLX, so no X display means swangle_indirect
+# (ANGLE on Vulkan SwiftShader Subzero; avoids SELinux execheap denial from legacy gles_swiftshader).
+assert_eq "emu_gpu without an X display is swangle_indirect" "swangle_indirect" \
   "$(env -u DISPLAY -u KINDLE_EMULATOR_GPU WAYLAND_DISPLAY=wayland-1 bash -c "source '$ROOT/lib.sh'; emu_gpu")"
 assert_eq "emu_gpu KINDLE_EMULATOR_GPU overrides" "host" \
   "$(env -u DISPLAY KINDLE_EMULATOR_GPU=host bash -c "source '$ROOT/lib.sh'; emu_gpu")"
@@ -91,6 +92,42 @@ assert_eq "emu_lock_error spots legacy multi-emulator message" "yes" \
   "$(bash -c "source '$ROOT/lib.sh'; emu_lock_error 'Running multiple emulators with the same AVD' && echo yes || echo no")"
 assert_eq "emu_lock_error ignores real GPU failure" "no" \
   "$(bash -c "source '$ROOT/lib.sh'; emu_lock_error 'ERROR | Could not start renderer' && echo yes || echo no")"
+
+# emu_start clears stale AVD *.lock files before cold boot and tolerates a transient empty emu_pid
+# (as happens during emulator -> qemu-system-x86_64-headless execve() on a cold disk cache).
+assert_eq "emu_start clears stale locks and survives transient empty emu_pid" "ok:no-lock" "$(
+  # shellcheck disable=SC2016
+  env -u DISPLAY -u KINDLE_EMULATOR_GPU TEST_ROOT="$ROOT" TEST_TMP="$TMP" bash -c '
+    source "$TEST_ROOT/lib.sh"
+    STATE_DIR="$TEST_TMP/emu-race-state"
+    EMU_AVD_HOME="$TEST_TMP/emu-race-avd"
+    mkdir -p "$STATE_DIR" "$EMU_AVD_HOME/$EMU_AVD.avd"
+    printf "5 \n" >"$EMU_AVD_HOME/$EMU_AVD.avd/hardware-qemu.ini.lock"
+    touch "$EMU_AVD_HOME/$EMU_AVD.avd/multiinstance.lock"
+    echo 0 >"$STATE_DIR/calls"
+    kfl_adb() { return 0; }
+    emu_prune() { return 0; }
+    _emu_launch() {
+      [[ ! -e "$EMU_AVD_HOME/$EMU_AVD.avd/hardware-qemu.ini.lock" && ! -e "$EMU_AVD_HOME/$EMU_AVD.avd/multiinstance.lock" ]] || {
+        echo "LOCK_STILL_PRESENT"; exit 1
+      }
+      echo 1 >"$STATE_DIR/launched"
+    }
+    emu_pid() {
+      [[ -f "$STATE_DIR/launched" ]] || return 0
+      local c
+      c=$(<"$STATE_DIR/calls")
+      c=$((c + 1))
+      echo "$c" >"$STATE_DIR/calls"
+      # Simulate execve() transiently hiding /proc/$pid/cmdline on the first two probes, then reappearing.
+      ((c >= 3)) && echo 99999 || true
+    }
+    emu_booted() {
+      [[ -f "$STATE_DIR/launched" ]] && (($(cat "$STATE_DIR/calls") >= 3))
+    }
+    emu_start 10 >/dev/null 2>&1 && echo "ok:no-lock" || echo "failed"
+  '
+)"
 assert_eq "emu_renderer is empty before the renderer starts" "" \
   "$(bash -c "source '$ROOT/lib.sh'; emu_renderer '$emu_log'")"
 printf '%s\n' 'INFO         | Graphics Adapter Vendor Google (AMD)' \
@@ -709,7 +746,39 @@ for line in ("#" * 72 + " 100.0%", "  42.5%", "100.0%"):
 for line in ("Downloading Android 15 (2 of 2, 1.7 GB)…", "Kindle 8.160.1.0", "Unpacking Android 15…",
              "Checking the download…", "Signed with Amazon's Kindle certificate; 100% sure"):
     assert not mod.PROGRESS_LINE_RE.match(line), line
-print("  ok   Flatpak Python helper, metainfo XML, X11 socket, scrcpy client patch, scale cache, tray, screen size & setup progress valid")
+# Setup APK failure detector: ignore opening banner; catch actual APK errors.
+assert not mod._is_apk_failure_line("Kindle app: Google Play's build, from APKMirror (checked) if it isn't installed yet")
+assert not mod._is_apk_failure_line("Downloading the Kindle app (Google Play's build, from APKMirror)")
+assert not mod._is_apk_failure_line("Error: Android didn't start. Details: ~/.var/...")
+for err_line in (
+    "Couldn't download the Kindle app. Everything else is set up, so the rerun is quick.",
+    "The Kindle app couldn't be downloaded automatically. To get it yourself:",
+    "kindle.apk is the wrong build of Kindle (see above).",
+    "kindle.apk is NOT signed by Amazon's Kindle certificate. Not installing it.",
+    "Kindle didn't install: INSTALL_FAILED_NO_MATCHING_ABIS (see install.log)",
+):
+    assert mod._is_apk_failure_line(err_line), err_line
+# Flatpak manifest replaces scrcpy's green Android icon with Kindle's icon (scrcpy.png).
+assert "rsvg-convert -w 256 -h 256 packaging/kindle-for-linux.svg -o scrcpy.png" in manifest
+assert "install -Dm 644 scrcpy.png /app/lib/kindle-for-linux/scrcpy/scrcpy.png" in manifest
+# Tray IconThemePath points directly to the directory containing the symbolic SVG (needed for Ubuntu St.IconTheme).
+with open(os.path.join(root, "packaging/flatpak/kfl-flatpak-app.py")) as f:
+    src = f.read()
+assert '"share", "icons", "hicolor", "symbolic", "apps"' in src
+assert "GLib.set_prgname(APP_ID)" in src
+assert "Gtk.Window.set_default_icon_name(APP_ID)" in src
+# notify-send-portal uses replaceable kfl-status for status toasts and distinct hashes for urgent errors.
+import importlib.machinery
+ns_path = os.path.join(root, "packaging/flatpak/notify-send-portal")
+ns_spec = importlib.util.spec_from_loader("kfl_ns", importlib.machinery.SourceFileLoader("kfl_ns", ns_path))
+ns_mod = importlib.util.module_from_spec(ns_spec)
+ns_spec.loader.exec_module(ns_mod)
+assert ns_mod._notification_id("Starting Kindle…", "Cold start", "normal") == ns_mod.STATUS_ID
+assert ns_mod._notification_id("Opening Amazon's sign-in page…", "", "normal") == ns_mod.STATUS_ID
+urg1 = ns_mod._notification_id("Error A", "body", "urgent")
+urg2 = ns_mod._notification_id("Error B", "body", "urgent")
+assert urg1 != ns_mod.STATUS_ID and urg1 != urg2
+print("  ok   Flatpak Python helper, metainfo XML, X11 socket, scrcpy icon/patch, scale cache, tray, notify shim & setup UI valid")
 PYFP
 PASS=$((PASS + 1))
 

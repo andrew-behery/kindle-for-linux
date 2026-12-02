@@ -30,6 +30,16 @@
   </categories>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.0.0" date="2026-12-02">
+      <description>
+        <p>First stable release of Kindle for Linux, verified across Arch, Fedora (SELinux Enforcing), Ubuntu, and Linux Mint.</p>
+        <ul>
+          <li>Switched software rendering to swangle_indirect, fixing SELinux Enforcing crashes on Fedora and improving cold-start speed on NVIDIA and VMs.</li>
+          <li>Fixed the system tray icon on Ubuntu AppIndicators, window icons on Cinnamon X11 and KDE Plasma, and portal notification icons with automatic dismissal once Kindle opens.</li>
+          <li>Hardened emulator startup against cold-boot execve races and stale Flatpak AVD lockfile collisions, and refined Setup error actions.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.4" date="2026-12-02">
       <description>
         <p>Tray icon, automatic idle stop, smoother setup and sign-in, and first-boot reliability fixes.</p>

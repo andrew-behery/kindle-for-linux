@@ -362,20 +362,24 @@ avd_ram_mb() {
   fi
 }
 
-# GPU: host hardware Vulkan/GLES when a real, accessible 3D render node exists; SwiftShader
-# software rendering on NVIDIA (driver crashes), unaccelerated VMs, VirGL-without-Venus VMs, with
-# no X display (the host renderer draws through GLX, even with -no-window), or after a previous
-# `-gpu host` startup failure. KINDLE_EMULATOR_GPU overrides.
-# Not EGL through the emulator's ANGLE (ANDROID_EGL_ON_EGL=1, ANGLE_DEFAULT_PLATFORM=vulkan), which
-# would avoid X: the emulator then composes Android's screen with desktop-GL ("#version 330 core")
-# shaders that ANGLE's OpenGL ES rejects, and every frame is black (AMD and Intel, emulator 37.3.10).
+# GPU: host hardware Vulkan/GLES when a real, accessible 3D render node exists; ANGLE-on-SwiftShader
+# (`swangle_indirect`) software rendering on NVIDIA (driver crashes), unaccelerated VMs,
+# VirGL-without-Venus VMs, with no X display (the host renderer draws through GLX, even with
+# -no-window), or after a previous `-gpu host` startup failure. KINDLE_EMULATOR_GPU overrides.
+# Why `swangle_indirect` instead of legacy `swiftshader_indirect`: legacy `gles_swiftshader/libGLESv2.so`
+# executes JIT code on the process `[heap]`, which SELinux-enforcing distros (`selinuxuser_execheap=off`,
+# e.g. Fedora/RHEL/Bazzite) deny with `SIGSEGV`; `swangle_indirect` uses modern Vulkan SwiftShader
+# (Subzero) via `memfd`/`mmap` (no `execheap`) and works cleanly under SELinux Enforcing.
+# Not EGL through host ANGLE (ANDROID_EGL_ON_EGL=1, ANGLE_DEFAULT_PLATFORM=vulkan), which would
+# avoid X: the emulator then composes Android's screen with desktop-GL ("#version 330 core") shaders
+# that host ANGLE's OpenGL ES rejects, and every frame is black (AMD and Intel, emulator 37.3.10).
 emu_gpu() {
   if [[ -n ${KINDLE_EMULATOR_GPU:-} ]]; then
     echo "$KINDLE_EMULATOR_GPU"
     return 0
   fi
   if [[ -z ${DISPLAY:-} || -e /proc/driver/nvidia/version || $(state_get emu_gpu_fallback) == 1 ]]; then
-    echo swiftshader_indirect
+    echo swangle_indirect
     return 0
   fi
   local node dev drv
@@ -390,7 +394,7 @@ emu_gpu() {
     echo host
     return 0
   done
-  echo swiftshader_indirect
+  echo swangle_indirect
 }
 
 # Switch off Google and AOSP background apps Kindle never uses: saves ~600 MB of guest RSS and
@@ -489,6 +493,10 @@ emu_start() { # $1 = seconds to wait for the boot; EMU_WINDOW=1 shows the emulat
     if [[ -f $cfg && $(sed -n 's/^hw\.ramSize=//p' "$cfg") != "$ram_mb" ]]; then
       sed -i "s/^hw\\.ramSize=.*/hw.ramSize=$ram_mb/" "$cfg"
     fi
+    # Clear stale AVD lockfiles left behind by a previous crash: inside Flatpak's PID namespace,
+    # a dead QEMU's low PID in hardware-qemu.ini.lock collides with an unrelated live process
+    # in the next sandbox and causes permanent "Running multiple emulators" failures.
+    rm -f "$EMU_AVD_HOME/$EMU_AVD.avd"/*.lock
     : >"$log"
     emu_prune # (for installs set up before it was part of setup)
     # A full boot every time: snapshots would have to be saved on every exit, which takes
@@ -503,6 +511,16 @@ emu_start() { # $1 = seconds to wait for the boot; EMU_WINDOW=1 shows the emulat
     # fallback below takes over instead of waiting out the deadline. This also catches such an
     # emulator left over from an earlier attempt, whose output is still in the log.
     [[ $gpu != host ]] || ! emu_renderer_failed "$log" || emu_kill
+    if [[ -z $(emu_pid) ]]; then
+      # Confirm the emulator actually exited rather than momentarily disappearing while the
+      # `emulator` launcher execve()s `qemu-system-x86_64-headless` (briefly empty /proc cmdline
+      # on a cold disk cache after reboot).
+      local gone_i
+      for gone_i in 1 2 3 4 5; do
+        sleep 0.3
+        [[ -z $(emu_pid) ]] || break
+      done
+    fi
     if [[ -z $(emu_pid) ]]; then
       # It quit. What it said since it was started:
       out=$(tail -c +$((off + 1)) "$log" 2>/dev/null || true)
@@ -523,7 +541,7 @@ emu_start() { # $1 = seconds to wait for the boot; EMU_WINDOW=1 shows the emulat
       if [[ $gpu == host && -z ${KINDLE_EMULATOR_GPU:-} ]]; then
         printf '\n[kindle] Host GPU rendering failed; retrying with SwiftShader software rendering.\n\n' >>"$log"
         state_set emu_gpu_fallback 1
-        gpu=swiftshader_indirect
+        gpu=swangle_indirect
         off=$(stat -c %s "$log" 2>/dev/null || echo 0)
         _emu_launch "$gpu" "$ram_mb" "$log" "${window[@]}"
         continue

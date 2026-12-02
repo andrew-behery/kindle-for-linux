@@ -2,6 +2,25 @@
 
 All notable changes to Kindle for Linux are documented here.
 
+## [v1.0.0] - 2026-12-02
+
+First stable release of Kindle for Linux, verified across Arch/Hyprland (Omarchy), Fedora (GNOME and KDE Plasma with SELinux Enforcing), Ubuntu LTS (GNOME), and Linux Mint (Cinnamon X11) on Intel, AMD, NVIDIA, and VM environments.
+
+### Fixed
+- **Fedora / SELinux Enforcing software-rendering crash.** Switched software GPU rendering from legacy `swiftshader_indirect` (which triggered `execheap` `SIGSEGV` crashes under `selinuxuser_execheap=off` on Fedora, RHEL, Bazzite, and Nobara) to modern ANGLE-on-SwiftShader (`swangle_indirect`), which boots faster and runs cleanly under SELinux Enforcing and on NVIDIA desktops.
+- **Ubuntu AppIndicators broken tray icon (`...`).** Pointed the tray's `IconThemePath` directly to `.../share/icons/hicolor/symbolic/apps` so Ubuntu's `ubuntu-appindicators` extension (whose isolated `St.IconTheme` cannot walk `hicolor/` without an `index.theme`), Cinnamon, KDE Plasma, and Omarchy all render the symbolic Kindle tray icon cleanly.
+- **Cold-boot startup race after reboot.** Added a brief confirmation retry in `emu_start` before declaring the emulator exited so a cold-cache `execve()` handoff from `emulator` to `qemu-system-x86_64-headless` never triggers a false *"Kindle couldn't start Android."* error or leaves an orphaned emulator behind.
+- **Stale AVD lockfile PID collisions in Flatpak.** Cleared leftover `*.lock` files in the AVD directory before a fresh start when no emulator is running, preventing a low sandbox PID from colliding with an unrelated process after an unclean shutdown.
+- **X11 taskbar and KDE Wayland window icons.** Bundled Kindle's rendered icon as `scrcpy.png` next to the portable `scrcpy` binary and set `GLib.set_prgname` / default GTK window icons so both the Setup window and Kindle's window show Kindle's icon instead of scrcpy's green Android icon or a generic gear on Cinnamon X11 and KDE Plasma.
+- **Notification icon and auto-dismiss.** Desktop portal notifications now carry Kindle's app icon (fixing Cinnamon's fallback lightbulb), reuse a single ID for transient startup status toasts, and automatically dismiss *"Starting Kindle…"* once the first frame renders.
+- **Setup failure dialog polish.** Only show the *Open APKMirror* / *Choose Kindle APK…* buttons on actual Kindle APK failures (not unrelated emulator errors where the opening banner happened to mention APKMirror), and auto-scroll the expanded Setup log to the latest error.
+
+### Documentation
+- Added a note in `README.md` for first-time `apt install flatpak` users on Ubuntu/Debian to log out and back in once so **Kindle** appears in the app menu (or run via `flatpak run`).
+- Updated `README.md` and the install page to reflect cold-start behavior and removed obsolete `0.1.x` migration instructions.
+
+**Full Changelog**: https://github.com/andrew-behery/kindle-for-linux/compare/v0.2.4...v1.0.0
+
 ## [v0.2.4] - 2026-12-02
 
 ### Added

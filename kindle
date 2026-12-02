@@ -20,6 +20,12 @@ notify() {
   [[ ! -f $KINDLE_ICON ]] || icon=(-i "$KINDLE_ICON")
   notify-send -a Kindle "${icon[@]}" "$@" || true
 }
+# Dismiss transient "Starting Kindle…" status notifications once the window renders (Flatpak's
+# portal shim handles --clear; host libnotify does not, so keep it scoped to Flatpak).
+notify_clear() {
+  [[ -n ${FLATPAK_ID:-} ]] && command -v notify-send >/dev/null || return 0
+  notify-send --clear >/dev/null 2>&1 || true
+}
 fail() { # TITLE [BODY]
   rm -f "$STATE_DIR/bridge"
   notify -u critical "$@"
@@ -238,6 +244,7 @@ watch_app() { # $1 = scrcpy pid, $2 = window log, $3 = where this window's part 
     if ((!got_frame)); then
       if tail -c +$((${3:-0} + 1)) "$2" 2>/dev/null | grep -q 'INFO: Texture:'; then
         got_frame=1
+        notify_clear
       elif ((SECONDS >= frame_dl)); then
         echo no-frame >"$STATE_DIR/reopen"
         kill "$1" 2>/dev/null || true
@@ -512,7 +519,8 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
     # SCRCPY_NO_DISCONNECT_ICON: when the link to Android drops, close at once (the Flatpak's
     # scrcpy, scrcpy-no-disconnect-icon.patch) instead of a blank window with a "disconnected"
     # icon for 2 s; what follows reopens the window, with a card in between.
-    env "${adb_env[@]}" "${server[@]}" SDL_APP_ID="$WINDOW_ID" SCRCPY_ICON_PATH="$KINDLE_ICON" SCRCPY_NO_DISCONNECT_ICON=1 \
+    # (Window icon comes from scrcpy.png next to the portable scrcpy binary in Flatpak.)
+    env "${adb_env[@]}" "${server[@]}" SDL_APP_ID="$WINDOW_ID" SCRCPY_NO_DISCONNECT_ICON=1 \
       stdbuf -oL -eL "$sbin" --serial="$serial" "${screen[@]}" \
       --start-app="$KINDLE_PKG" --window-title=Kindle --no-audio --no-mouse-hover --no-mipmaps "${extra[@]}" \
       >>"$log" 2>&1 </dev/null 9>&- &

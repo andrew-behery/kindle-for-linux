@@ -110,6 +110,11 @@ modules:
       - install -Dm 644 packaging/flatpak/io.github.andrew_behery.KindleForLinux.desktop /app/share/applications/io.github.andrew_behery.KindleForLinux.desktop
       - install -Dm 644 packaging/flatpak/io.github.andrew_behery.KindleForLinux.service /app/share/dbus-1/services/io.github.andrew_behery.KindleForLinux.service
       - install -Dm 644 packaging/kindle-for-linux.svg /app/share/icons/hicolor/scalable/apps/io.github.andrew_behery.KindleForLinux.svg
+      # Replace scrcpy's green Android window icon (loaded next to portable scrcpy as scrcpy.png)
+      # so X11 taskbars (Cinnamon, Xfce) and xdg_toplevel_icon_v1 compositors (KDE Plasma) show
+      # Kindle's icon instead of scrcpy's. (Render to build dir then install to unlink rofiles-fuse target.)
+      - rsvg-convert -w 256 -h 256 packaging/kindle-for-linux.svg -o scrcpy.png
+      - install -Dm 644 scrcpy.png /app/lib/kindle-for-linux/scrcpy/scrcpy.png
       # The tray's glyph, which desktops tint to their panel's color.
       - install -Dm 644 packaging/kindle-for-linux-symbolic.svg /app/share/icons/hicolor/symbolic/apps/io.github.andrew_behery.KindleForLinux-symbolic.svg
       - install -Dm 644 packaging/flatpak/io.github.andrew_behery.KindleForLinux.metainfo.xml /app/share/metainfo/io.github.andrew_behery.KindleForLinux.metainfo.xml

@@ -519,14 +519,23 @@ TRAY_ICON = f"{APP_ID}-symbolic"
 
 def _tray_icon_theme_path() -> str:
     """Where a tray outside the sandbox finds TRAY_ICON when it doesn't search Flatpak's exported
-    icons: this app's own files, at their path on the host."""
+    icons: the directory holding TRAY_ICON.svg directly.
+
+    Points to .../share/icons/hicolor/symbolic/apps rather than .../share/icons: Ubuntu's
+    ubuntu-appindicators builds an isolated St.IconTheme rooted solely at IconThemePath, and
+    without a hicolor/index.theme inside it, St.IconTheme only finds unthemed icons sitting
+    directly inside IconThemePath (otherwise it fails lookup and renders '...' without falling
+    back to the system theme or IconPixmap). Placing the SVG directly at IconThemePath works on
+    Ubuntu AppIndicators, Mint Cinnamon xapp-sn-watcher, KDE Plasma, and Omarchy alike."""
     if not os.path.isfile(f"/app/share/icons/hicolor/symbolic/apps/{TRAY_ICON}.svg"):
         return ""
     try:
         with open("/.flatpak-info", encoding="utf-8") as f:
             for line in f:
                 if line.startswith("app-path="):
-                    return os.path.join(line.split("=", 1)[1].strip(), "share", "icons")
+                    return os.path.join(
+                        line.split("=", 1)[1].strip(), "share", "icons", "hicolor", "symbolic", "apps"
+                    )
     except OSError:
         pass
     return ""
@@ -787,6 +796,21 @@ def _pump_lines(stream, on_line) -> None:
         on_line(buf.decode("utf-8", "replace"), False)
 
 
+def _is_apk_failure_line(line: str) -> bool:
+    """True only when install.sh reports an actual Kindle APK download/verification/install error
+    (not the opening banner that mentions APKMirror before setup even starts)."""
+    return any(
+        needle in line
+        for needle in (
+            "Couldn't download the Kindle app",
+            "The Kindle app couldn't be downloaded",
+            "is the wrong build of Kindle",
+            "NOT signed by Amazon's Kindle certificate",
+            "Kindle didn't install",
+        )
+    )
+
+
 def _build_bridge_window(on_close):
     """The card shown where Kindle's window was while it closes only to reopen (signed in, or the
     link to Android dropped): a spinner, a title and a line. Returns (window, set_text)."""
@@ -794,9 +818,12 @@ def _build_bridge_window(on_close):
 
     gi.require_version("Gtk", "4.0")
     gi.require_version("Adw", "1")
-    from gi.repository import Adw, Gtk
+    from gi.repository import Adw, GLib, Gtk
 
+    GLib.set_prgname(APP_ID)
+    GLib.set_application_name("Kindle")
     Adw.init()  # also after GTK alone was initialized (screen measuring): light/dark, styles
+    Gtk.Window.set_default_icon_name(APP_ID)
 
     win = Adw.Window(title="Kindle")
     win.set_default_size(420, 260)
@@ -837,7 +864,10 @@ def _build_setup_window(controller: "KindleFlatpakApp", initial_apk: str | None,
     gi.require_version("Adw", "1")
     from gi.repository import Adw, Gio, GLib, Gtk
 
+    GLib.set_prgname(APP_ID)
+    GLib.set_application_name("Kindle")
     Adw.init()  # also after GTK alone was initialized (screen measuring): light/dark, styles
+    Gtk.Window.set_default_icon_name(APP_ID)
 
     win = Adw.Window(title="Kindle for Linux Setup")
     win.set_default_size(580, 420)
@@ -996,7 +1026,7 @@ def _build_setup_window(controller: "KindleFlatpakApp", initial_apk: str | None,
         elif not clean.startswith("====="):
             detail_lbl.set_text(clean)
 
-        if "APKMirror" in clean or "Couldn't download the Kindle app" in clean:
+        if _is_apk_failure_line(clean):
             state["saw_apk_fail"] = True
         append_log(clean)
 
@@ -1045,12 +1075,18 @@ def _build_setup_window(controller: "KindleFlatpakApp", initial_apk: str | None,
             step_lbl.set_text("See the details below, then retry.")
             expander.set_expanded(True)
 
+            def _scroll_log_end() -> bool:
+                log_view.scroll_to_iter(log_buf.get_end_iter(), 0.0, False, 0.0, 1.0)
+                return False
+
+            GLib.idle_add(_scroll_log_end)
+
         progress.set_fraction(0.0)
         progress.set_show_text(False)
         cancel_btn.set_label("Close")
         cancel_btn.set_sensitive(True)
         retry_btn.set_visible(True)
-        apk_btn.set_visible(True)
+        apk_btn.set_visible(state["saw_apk_fail"] or state["cancelled"])
         apkmirror_btn.set_visible(state["saw_apk_fail"])
 
     def start_run(apk_path: str | None = None) -> None:
@@ -1165,8 +1201,10 @@ def _build_setup_window(controller: "KindleFlatpakApp", initial_apk: str | None,
 
 class KindleFlatpakApp:
     def __init__(self) -> None:
-        from gi.repository import Gio
+        from gi.repository import Gio, GLib
 
+        GLib.set_prgname(APP_ID)
+        GLib.set_application_name("Kindle")
         flags = Gio.ApplicationFlags.HANDLES_COMMAND_LINE
         self.app = Gio.Application(application_id=APP_ID, flags=flags)
         self.app.connect("startup", self._on_startup)
