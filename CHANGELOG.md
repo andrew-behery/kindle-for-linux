@@ -2,6 +2,26 @@
 
 All notable changes to Kindle for Linux are documented here.
 
+## [v0.2.4] - 2026-12-02
+
+### Added
+- **System tray icon & automatic idle stop.** While Android stays paused in memory between opens, Kindle now shows a symbolic tray icon (*Open Kindle* / *Quit Kindle*) on desktops with a system tray (Omarchy/Waybar, KDE, Cinnamon, Xfce, GNOME with AppIndicator). On desktops without a tray (stock GNOME), Android stops automatically after 10 minutes of being closed (`KINDLE_IDLE_STOP_MINUTES`, `0` to disable) and exposes a clean *Quit* action in GNOME's Background Apps list.
+- **Smooth window transitions.** Switching from sign-in to your library or reconnecting after a dropped link now shows a dark/light-aware Libadwaita status card instead of a blank scrcpy disconnect screen.
+
+### Improved
+- **Live setup progress and dark-mode UI.** First-run setup now shows live progress across both downloads, checksum verification, and unpacking, keeps its window up until Kindle's window appears, and follows the desktop's dark theme on GNOME and other desktops (`Adw.init()`).
+- **Sign-in fits floating desktops.** On floating desktops (GNOME, KDE, Cinnamon), Amazon's sign-in page now fits the smallest monitor so it displays 1:1 instead of being shrunk to fit.
+- **Clearer cold-start notification.** Cold starts after installation now show *"Cold start — this might take about 20 seconds."* instead of saying it only happens the first time after login.
+- **Relaunching while quitting works.** Opening Kindle again while a previous *Quit Kindle* is still powering Android off now queues the reopen instead of dropping it.
+
+### Fixed
+- **First-boot no-internet & false "already signed in" bug.** Fixed an Android 15 emulator Wi-Fi `dhcpclient` race that wiped IPv4 routes after boot (`ensure_android_network`), and verified sign-in state against Kindle's local account store (`map_data_storage.db`) plus online reachability instead of treating a missing button as already signed in.
+- **Repeated mid-session crashes on first boot.** When Android 15's `CarrierConfigLoader` race leaves `eth0` down on first boot, `android_connect` now brings `eth0` up directly (`10.0.2.15`) with a scoped routing rule so scrcpy always gets the stable TCP adb link instead of falling back to the flaky vsock link, and `kindle` retries brief drops after a frame has rendered.
+- **Cold-start blank/hanging window on SwiftShader (NVIDIA & VMs).** `emu_start` now waits for Android's post-boot `FallbackHome` transition to settle before opening a virtual display so a rapid tiling resize can't collide with it, and `watch_app` automatically reopens the window if a virtual display fails to produce its first frame within 10 seconds.
+- **AVD lock retry false GPU fallback.** Recognized emulator 37.3.10's `"Another emulator instance is running"` message so retrying a brief shutdown lock never permanently downgrades to software rendering (`emu_gpu_fallback=1`).
+
+**Full Changelog**: https://github.com/andrew-behery/kindle-for-linux/compare/v0.2.3...v0.2.4
+
 ## [v0.2.3] - 2026-11-30
 
 ### Improved

@@ -342,7 +342,7 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
   was_state=$(android_state)
   case $was_state in
     STOPPED)
-      notify "Starting Kindle…" "The first time after you log in, this takes about 20 seconds."
+      notify "Starting Kindle…" "Cold start — this might take about 20 seconds."
       start_android 240 || fail "Kindle couldn't start Android." "Details are in $STATE_DISPLAY."
       ;;
     FROZEN) android_wake FROZEN ;;

@@ -30,6 +30,16 @@
   </categories>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.2.4" date="2026-12-02">
+      <description>
+        <p>Tray icon, automatic idle stop, smoother setup and sign-in, and first-boot reliability fixes.</p>
+        <ul>
+          <li>Shows a symbolic tray icon (Open Kindle / Quit Kindle) while Android is paused in memory, or stops Android automatically after 10 minutes on desktops without a tray such as stock GNOME.</li>
+          <li>Live download, checksum, and unpack progress during setup, dark-theme setup and transition cards, and sign-in sizing that fits floating desktops like GNOME and KDE.</li>
+          <li>Fixed Android 15 first-boot Wi-Fi route loss, eth0 TCP adb recovery preventing mid-session disconnects, cold-start blank windows on SwiftShader, and relaunches during shutdown.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.3" date="2026-11-30">
       <description>
         <p>Know how long Kindle takes to open.</p>
