@@ -85,6 +85,12 @@ assert_eq "emu_renderer_failed spots a renderer that never started" "yes" \
 printf '%s\n' 'INFO         | Graphics backend: gfxstream' 'INFO         | boot completed' >"$emu_log"
 assert_eq "emu_renderer_failed passes a working renderer" "no" \
   "$(bash -c "source '$ROOT/lib.sh'; emu_renderer_failed '$emu_log' && echo yes || echo no")"
+assert_eq "emu_lock_error spots emulator 37.3.10 lock message" "yes" \
+  "$(bash -c "source '$ROOT/lib.sh'; emu_lock_error 'ERROR | Another emulator instance is running.' && echo yes || echo no")"
+assert_eq "emu_lock_error spots legacy multi-emulator message" "yes" \
+  "$(bash -c "source '$ROOT/lib.sh'; emu_lock_error 'Running multiple emulators with the same AVD' && echo yes || echo no")"
+assert_eq "emu_lock_error ignores real GPU failure" "no" \
+  "$(bash -c "source '$ROOT/lib.sh'; emu_lock_error 'ERROR | Could not start renderer' && echo yes || echo no")"
 assert_eq "emu_renderer is empty before the renderer starts" "" \
   "$(bash -c "source '$ROOT/lib.sh'; emu_renderer '$emu_log'")"
 printf '%s\n' 'INFO         | Graphics Adapter Vendor Google (AMD)' \

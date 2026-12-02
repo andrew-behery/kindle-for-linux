@@ -230,12 +230,25 @@ watch_app() { # $1 = scrcpy pid, $2 = window log, $3 = where this window's part 
     kill "$1" 2>/dev/null || true
   }
 
+  # Guard against SurfaceFlinger binding a stale/abandoned initial BufferQueue during a concurrent
+  # WindowManager transition (e.g. an immediate tiling resize): if the virtual display hasn't
+  # produced a single video frame after 10 s, close scrcpy so open_kindle reopens cleanly.
+  local frame_dl=$((SECONDS + ${KFL_FIRST_FRAME_TIMEOUT:-10})) got_frame=0
   while kill -0 "$1" 2>/dev/null; do
+    if ((!got_frame)); then
+      if tail -c +$((${3:-0} + 1)) "$2" 2>/dev/null | grep -q 'INFO: Texture:'; then
+        got_frame=1
+      elif ((SECONDS >= frame_dl)); then
+        echo no-frame >"$STATE_DIR/reopen"
+        kill "$1" 2>/dev/null || true
+        return 0
+      fi
+    fi
     app=$(focused_app_on_display "$disp")
     ! _to_sign_in "$1" || return 0
     if [[ $app == *"$KINDLE_PKG/"* ]]; then
       seen=1
-      break
+      ((got_frame)) && break
     fi
     sleep 0.5
   done
@@ -584,6 +597,11 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
       exec 9>&-
       sign_in_window
       return
+    elif [[ $reopen == no-frame ]] && ((drops < 3)); then
+      drops=$((drops + 1))
+      printf '\n[kindle] Virtual display produced no frames; reopening the window (%d).\n\n' "$drops" >>"$log"
+      bridge "Reconnecting…" "Kindle's window reopens in a moment."
+      continue
     fi
     # Minimal VMs or remote X11/Wayland sessions without working OpenGL/EGL/GLX fail SDL renderer
     # creation (rc=1). Fall back automatically to SDL's software renderer and remember it.

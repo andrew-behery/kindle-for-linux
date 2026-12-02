@@ -456,6 +456,11 @@ _emu_launch() { # $1 = gpu mode, $2 = ram_mb, $3 = log, rest = window flags
 # The emulator couldn't start its renderer. It doesn't quit when that happens: QEMU stays up and
 # Android never boots. $1 = emulator.log
 emu_renderer_failed() { grep -qE 'Could not (start renderer|initialize emulated framebuffer)' "$1" 2>/dev/null; }
+# Emulator exited because the AVD lock is still held by a previous instance (not a GPU failure).
+emu_lock_error() {
+  [[ $1 == *"Running multiple emulators with the same AVD"* ||
+    $1 == *"Another emulator instance is running"* ]]
+}
 # Kill an emulator that never booted (there's nothing for a clean power-off to save).
 emu_kill() {
   local pid i
@@ -472,13 +477,14 @@ emu_kill() {
 
 emu_start() { # $1 = seconds to wait for the boot; EMU_WINDOW=1 shows the emulator's own window
   local deadline=$((SECONDS + ${1:-180})) log=$STATE_DIR/emulator.log window=(-no-window) gpu ram_mb cfg
-  local off=0 out lock_tries=0
+  local off=0 out lock_tries=0 cold_boot=0
   mkdir -p "$STATE_DIR"
   kfl_adb start-server >/dev/null 2>&1 || true
   [[ ${EMU_WINDOW:-} != 1 ]] || window=()
   gpu=$(emu_gpu)
   ram_mb=$(avd_ram_mb)
   if [[ -z $(emu_pid) ]]; then
+    cold_boot=1
     cfg=$EMU_AVD_HOME/$EMU_AVD.avd/config.ini
     if [[ -f $cfg && $(sed -n 's/^hw\.ramSize=//p' "$cfg") != "$ram_mb" ]]; then
       sed -i "s/^hw\\.ramSize=.*/hw.ramSize=$ram_mb/" "$cfg"
@@ -502,16 +508,19 @@ emu_start() { # $1 = seconds to wait for the boot; EMU_WINDOW=1 shows the emulat
       out=$(tail -c +$((off + 1)) "$log" 2>/dev/null || true)
       # An emulator that is still shutting down (or was killed a moment ago) holds the virtual
       # device for a few seconds more: that's not a GPU problem, so try again, as it was.
-      if [[ $out == *"Running multiple emulators with the same AVD"* ]] && ((lock_tries < 4)); then
-        lock_tries=$((lock_tries + 1))
-        printf '\n[kindle] Android was still shutting down; starting it again.\n\n' >>"$log"
-        sleep 3
-        off=$(stat -c %s "$log" 2>/dev/null || echo 0)
-        _emu_launch "$gpu" "$ram_mb" "$log" "${window[@]}"
-        continue
+      if emu_lock_error "$out"; then
+        if ((lock_tries < 4)); then
+          lock_tries=$((lock_tries + 1))
+          printf '\n[kindle] Android was still shutting down; starting it again.\n\n' >>"$log"
+          sleep 3
+          off=$(stat -c %s "$log" 2>/dev/null || echo 0)
+          _emu_launch "$gpu" "$ram_mb" "$log" "${window[@]}"
+          continue
+        fi
+        return 1
       fi
       # Self-heal if `-gpu host` failed on a partial/missing Vulkan driver, VM GPU, or display.
-      if [[ $gpu == host && -z ${KINDLE_EMULATOR_GPU:-} && $out != *"Running multiple emulators with the same AVD"* ]]; then
+      if [[ $gpu == host && -z ${KINDLE_EMULATOR_GPU:-} ]]; then
         printf '\n[kindle] Host GPU rendering failed; retrying with SwiftShader software rendering.\n\n' >>"$log"
         state_set emu_gpu_fallback 1
         gpu=swiftshader_indirect
@@ -535,6 +544,19 @@ emu_start() { # $1 = seconds to wait for the boot; EMU_WINDOW=1 shows the emulat
     kfl_adb -s "$EMU_SERIAL" shell wm size reset >/dev/null 2>&1 || true
   else
     kfl_adb -s "$EMU_SERIAL" shell wm size 160x100 >/dev/null 2>&1 || true
+  fi
+  # Wait for Android's post-boot FallbackHome -> Launcher transition (Transition #1) to finish
+  # before opening a virtual display: on SwiftShader it runs ~2-3 s after sys.boot_completed=1,
+  # and a virtual display resized mid-transition can have its new BufferQueue overwritten by
+  # Transition #1's stale initial surface (Unable to connect BQ producer: -19), leaving scrcpy
+  # blank until the window is resized again.
+  if ((cold_boot)); then
+    local home_dl=$((SECONDS + 8))
+    while ((SECONDS < home_dl)) &&
+      ADB_TIMEOUT=5 kfl_adb -s "$EMU_SERIAL" shell dumpsys window windows 2>/dev/null | grep -q FallbackHome; do
+      sleep 0.3
+    done
+    sleep 0.3
   fi
 }
 # A clean Android power-off (so recent writes, like a sign-in or a reading position, reach the
