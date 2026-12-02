@@ -186,9 +186,13 @@ if d:
 # recorded when it closes), else the size of the window the Flatpak app's setup window had just
 # before (KINDLE_WINDOW_HINT, in desktop pixels: on tiling desktops Kindle opens in the same
 # place), else a 900x1100 dp page. Even height (see constrainFlex in secure-display.patch).
+# Floating desktops (GNOME, KDE, Cinnamon...) leave the setup window as it asked to be, so give no
+# hint: there the page is fitted to the smallest screen (KINDLE_SCREEN_PX, real pixels, from the
+# Flatpak app), less room for the desktop's bars and the window's title bar, so it's shown 1:1
+# rather than shrunk to fit (a 1100 dp page is taller than a 1080p screen).
 # $1 = density.
 sign_in_size() {
-  local d=$1 size="" w h min_w min_h
+  local d=$1 size="" w h min_w min_h max_w max_h
   size=$(state_get window_px)
   if [[ ! $size =~ ^[0-9]+x[0-9]+$ && ${KINDLE_WINDOW_HINT:-} =~ ^([0-9]+)x([0-9]+)$ ]]; then
     size=$(awk -v w="${BASH_REMATCH[1]}" -v h="${BASH_REMATCH[2]}" -v s="$(display_scale || echo 1)" \
@@ -199,6 +203,13 @@ sign_in_size() {
     w=${BASH_REMATCH[1]} h=${BASH_REMATCH[2]}
   else
     w=$((900 * d / 160)) h=$((1100 * d / 160))
+    if [[ ${KINDLE_SCREEN_PX:-} =~ ^([0-9]+)x([0-9]+)$ ]]; then
+      max_w=$((BASH_REMATCH[1] - 100 * d / 160)) max_h=$((BASH_REMATCH[2] - 120 * d / 160))
+      ((w <= max_w)) || w=$max_w
+      ((h <= max_h)) || h=$max_h
+      ((w >= min_w)) || w=$min_w # a very small screen: still room for the page
+      ((h >= min_h)) || h=$min_h
+    fi
   fi
   echo "${w}x$(((h + 1) / 2 * 2))"
 }
@@ -352,16 +363,18 @@ avd_ram_mb() {
 }
 
 # GPU: host hardware Vulkan/GLES when a real, accessible 3D render node exists; SwiftShader
-# software rendering on NVIDIA (driver crashes), unaccelerated VMs, VirGL-without-Venus VMs, or
-# after a previous `-gpu host` startup failure. KINDLE_EMULATOR_GPU overrides. Without a window
-# the host renderer needs no X display (see emu_gl_env); the emulator's own window still does.
+# software rendering on NVIDIA (driver crashes), unaccelerated VMs, VirGL-without-Venus VMs, with
+# no X display (the host renderer draws through GLX, even with -no-window), or after a previous
+# `-gpu host` startup failure. KINDLE_EMULATOR_GPU overrides.
+# Not EGL through the emulator's ANGLE (ANDROID_EGL_ON_EGL=1, ANGLE_DEFAULT_PLATFORM=vulkan), which
+# would avoid X: the emulator then composes Android's screen with desktop-GL ("#version 330 core")
+# shaders that ANGLE's OpenGL ES rejects, and every frame is black (AMD and Intel, emulator 37.3.10).
 emu_gpu() {
   if [[ -n ${KINDLE_EMULATOR_GPU:-} ]]; then
     echo "$KINDLE_EMULATOR_GPU"
     return 0
   fi
-  if [[ (${EMU_WINDOW:-} == 1 && -z ${DISPLAY:-}) || -e /proc/driver/nvidia/version ||
-    $(state_get emu_gpu_fallback) == 1 ]]; then
+  if [[ -z ${DISPLAY:-} || -e /proc/driver/nvidia/version || $(state_get emu_gpu_fallback) == 1 ]]; then
     echo swiftshader_indirect
     return 0
   fi
@@ -419,32 +432,18 @@ emu_prune() {
   done
 }
 
-# By default `-gpu host` draws OpenGL through GLX, i.e. through the X server (Xwayland on Wayland)
-# even with -no-window, and when the X server can't hand over the GPU (Mesa: "DRI3 error: Could
-# not get DRI3 device") Mesa silently falls back to llvmpipe, CPU rendering. Seen on an AMD laptop
-# on Hyprland, 2 of 11 launches. Instead: EGL, through the emulator's own ANGLE on Vulkan (the
-# Vulkan driver -gpu host needs anyway), which talks to /dev/dri directly. ANGLE would pick its
-# OpenGL backend, over X11 again, whenever DISPLAY is set: hence ANGLE_DEFAULT_PLATFORM.
-# Headless only: the emulator's own window (sign-in fallback) keeps the default.
-emu_gl_env() { # $1 = gpu mode, rest = window flags; prints VAR=value words for `env`
-  local gpu=$1
-  shift
-  [[ $gpu == host && " $* " == *" -no-window "* && ${KINDLE_EMULATOR_GLX:-0} != 1 ]] || return 0
-  printf '%s\n' ANDROID_EGL_ON_EGL=1 ANGLE_DEFAULT_PLATFORM=vulkan
-}
 # What the emulator actually renders with, from its log ("" until the renderer has started), e.g.
-# "ANGLE (AMD, Vulkan 1.4.354 (AMD Radeon Graphics (RADV RENOIR) ...))". $1 = emulator.log
+# "AMD Radeon Graphics (radeonsi, renoir, ACO, ...)", or "llvmpipe (...)" on the CPU. $1 = emulator.log
 emu_renderer() {
   sed -n 's/.*Graphics Adapter Android Emulator OpenGL ES Translator (\(.*\))$/\1/p' "$1" 2>/dev/null | tail -n1
 }
 _emu_launch() { # $1 = gpu mode, $2 = ram_mb, $3 = log, rest = window flags
-  local gpu=$1 ram_mb=$2 log=$3 audio=(-no-audio) glenv
+  local gpu=$1 ram_mb=$2 log=$3 audio=(-no-audio)
   shift 3
   [[ ${KINDLE_AUDIO:-0} != 1 ]] || audio=()
-  mapfile -t glenv < <(emu_gl_env "$gpu" "$@")
   # `-qemu -m` must come last: Android 15's emulator wrapper otherwise bumps guest RAM back up to
   # 2560 MB even when `-memory` and `hw.ramSize` are lower.
-  emu_env "${glenv[@]}" setsid -f "$EMU_SDK/emulator/emulator" -avd "$EMU_AVD" -memory "$ram_mb" "$@" "${audio[@]}" \
+  emu_env setsid -f "$EMU_SDK/emulator/emulator" -avd "$EMU_AVD" -memory "$ram_mb" "$@" "${audio[@]}" \
     -no-snapshot -no-boot-anim -no-metrics -crash-report-mode never -no-nested-warnings \
     -no-location-ui -no-sim -no-passive-gps -netfast -skip-adb-auth \
     -ports "$EMU_CONSOLE_PORT,$((EMU_CONSOLE_PORT + 1))" -gpu "$gpu" \
@@ -600,4 +599,70 @@ android_connect() {
     kfl_adb disconnect "$EMU_ADB_TCP" >/dev/null 2>&1 || true
   fi
   echo "$EMU_SERIAL"
+}
+
+# Android 15's emulator starts a background `dhcpclient -i wlan0 --no-gateway` on boot. When
+# Wi-Fi reconnects (e.g. on first boot as telephony sets the country code), it can race with
+# IpClient's DHCP: IpClient then replaces wlan0's address, the kernel flushes the on-link route
+# from wlan0's routing table, and netd's default route fails with ENETUNREACH — leaving Android
+# with no IPv4 routes for the rest of the boot. Check for a default IPv4 route (which QEMU's
+# virtual network always gives, even when the host itself is offline) and bounce Wi-Fi if it's
+# missing. Fast (~30 ms) when healthy.
+ensure_android_network() { # $1 = serial, [$2 = seconds to wait before bouncing Wi-Fi, default 6]
+  local s=$1 wait_s=${2:-6} deadline
+  _kfl_has_route() {
+    ADB_TIMEOUT=5 kfl_adb -s "$s" shell ip -4 route show table all 2>/dev/null | grep -q '^default via '
+  }
+  _kfl_has_route && return 0
+  deadline=$((SECONDS + wait_s))
+  while ((SECONDS < deadline)); do
+    sleep 0.5
+    _kfl_has_route && return 0
+  done
+  for _ in 1 2; do
+    # Stopping dhcpclient_wifi (needs root; ignored as shell) keeps it from racing on reconnect.
+    ADB_TIMEOUT=10 kfl_adb -s "$s" shell '
+      setprop ctl.stop dhcpclient_wifi >/dev/null 2>&1 || true
+      cmd wifi set-wifi-enabled disabled >/dev/null 2>&1 || true
+    ' >/dev/null 2>&1 || true
+    sleep 1
+    ADB_TIMEOUT=10 kfl_adb -s "$s" shell '
+      cmd wifi set-wifi-enabled enabled >/dev/null 2>&1 || true
+    ' >/dev/null 2>&1 || true
+    deadline=$((SECONDS + 10))
+    while ((SECONDS < deadline)); do
+      sleep 0.5
+      _kfl_has_route && return 0
+    done
+  done
+  return 1
+}
+
+# Whether Android can reach Amazon (DNS + TCP 443). Kindle calls api.amazon.com on startup
+# regardless of region.
+android_online() { # $1 = serial
+  ADB_TIMEOUT=15 kfl_adb -s "$1" shell '
+    toybox nc -z -w 5 api.amazon.com 443 >/dev/null 2>&1 ||
+      toybox nc -z -w 5 www.amazon.com 443 >/dev/null 2>&1
+  ' >/dev/null 2>&1
+}
+
+# Whether Kindle has an active Amazon account in its local MAP datastore (requires root).
+# 0 = signed in, 1 = signed out, 2 = unknown (e.g. a future Kindle build changed its database).
+kindle_signed_in() { # $1 = serial (root)
+  local out
+  out=$(ADB_TIMEOUT=10 kfl_adb -s "$1" shell "
+    [ \"\$(id -u)\" = 0 ] || exit 1
+    app=/data/data/$KINDLE_PKG
+    [ -d \"\$app\" ] || exit 1
+    dir=\$app/databases
+    db=\$dir/map_data_storage.db
+    if [ -f \"\$db\" ]; then
+      sqlite3 \"\$db\" 'SELECT count(*) FROM accounts WHERE account_deleted = 0;' 2>/dev/null
+    elif [ ! -d \"\$dir\" ] || [ -z \"\$(ls \"\$dir\"/*.db 2>/dev/null)\" ]; then
+      echo 0
+    fi
+  " 2>/dev/null | tr -d '\r' | tail -n1 || true)
+  [[ $out =~ ^[0-9]+$ ]] || return 2
+  ((out > 0)) && return 0 || return 1
 }

@@ -73,19 +73,9 @@ assert_eq "display_mode wayland" "wayland" "$(env -u DISPLAY WAYLAND_DISPLAY=way
 assert_eq "display_mode x11" "x11" "$(env -u WAYLAND_DISPLAY DISPLAY=:0 bash -c "source '$ROOT/lib.sh'; display_mode")"
 assert_eq "display_mode none" "none" "$(env -u WAYLAND_DISPLAY -u DISPLAY bash -c "source '$ROOT/lib.sh'; display_mode")"
 
-# Emulator GPU mode: the emulator's own window needs an X display (xcb-only Qt + GLX), so without
-# one it's SwiftShader; headless, the host renderer uses EGL (ANGLE on Vulkan) and needs no X.
-assert_eq "emu_gpu for the emulator's own window without an X display is SwiftShader" "swiftshader_indirect" \
-  "$(env -u DISPLAY -u KINDLE_EMULATOR_GPU EMU_WINDOW=1 WAYLAND_DISPLAY=wayland-1 bash -c "source '$ROOT/lib.sh'; emu_gpu")"
-assert_eq "emu_gl_env: headless host GPU uses ANGLE on Vulkan, not GLX" \
-  "ANDROID_EGL_ON_EGL=1 ANGLE_DEFAULT_PLATFORM=vulkan" \
-  "$(bash -c "source '$ROOT/lib.sh'; emu_gl_env host -memory 1792 -no-window" | tr '\n' ' ' | sed 's/ $//')"
-assert_eq "emu_gl_env: nothing for the emulator's own window" "" \
-  "$(bash -c "source '$ROOT/lib.sh'; emu_gl_env host -memory 1792")"
-assert_eq "emu_gl_env: nothing for SwiftShader" "" \
-  "$(bash -c "source '$ROOT/lib.sh'; emu_gl_env swiftshader_indirect -no-window")"
-assert_eq "emu_gl_env: KINDLE_EMULATOR_GLX=1 keeps GLX" "" \
-  "$(KINDLE_EMULATOR_GLX=1 bash -c "source '$ROOT/lib.sh'; emu_gl_env host -no-window")"
+# Emulator GPU mode: the host renderer draws through GLX, so no X display means SwiftShader
+assert_eq "emu_gpu without an X display is SwiftShader" "swiftshader_indirect" \
+  "$(env -u DISPLAY -u KINDLE_EMULATOR_GPU WAYLAND_DISPLAY=wayland-1 bash -c "source '$ROOT/lib.sh'; emu_gpu")"
 assert_eq "emu_gpu KINDLE_EMULATOR_GPU overrides" "host" \
   "$(env -u DISPLAY KINDLE_EMULATOR_GPU=host bash -c "source '$ROOT/lib.sh'; emu_gpu")"
 emu_log=$TMP/emulator.log
@@ -97,10 +87,10 @@ assert_eq "emu_renderer_failed passes a working renderer" "no" \
   "$(bash -c "source '$ROOT/lib.sh'; emu_renderer_failed '$emu_log' && echo yes || echo no")"
 assert_eq "emu_renderer is empty before the renderer starts" "" \
   "$(bash -c "source '$ROOT/lib.sh'; emu_renderer '$emu_log'")"
-printf '%s\n' 'INFO         | Graphics Adapter Vendor Google (Google Inc. (AMD))' \
-  'INFO         | Graphics Adapter Android Emulator OpenGL ES Translator (ANGLE (AMD, Vulkan 1.4.354 (AMD Radeon Graphics (RADV RENOIR) (0x0000164C)), radv-26.2.7))' >"$emu_log"
+printf '%s\n' 'INFO         | Graphics Adapter Vendor Google (AMD)' \
+  'INFO         | Graphics Adapter Android Emulator OpenGL ES Translator (AMD Radeon Graphics (radeonsi, renoir, ACO, DRM 3.64, 7.2.15-1-omarchy))' >"$emu_log"
 assert_eq "emu_renderer reads the renderer in use" \
-  "ANGLE (AMD, Vulkan 1.4.354 (AMD Radeon Graphics (RADV RENOIR) (0x0000164C)), radv-26.2.7)" \
+  "AMD Radeon Graphics (radeonsi, renoir, ACO, DRM 3.64, 7.2.15-1-omarchy)" \
   "$(bash -c "source '$ROOT/lib.sh'; emu_renderer '$emu_log'")"
 
 # Stub commands (the desktop portal for the color scheme, adb and scrcpy)
@@ -149,6 +139,15 @@ assert_eq "sign_in_size uses the setup window's size times the scale" "930x1000"
   "$(KINDLE_WINDOW_HINT=581x625 KINDLE_DISPLAY_SCALE=1.6 sis '' 256)"
 assert_eq "sign_in_size ignores a window too small for the page" "900x1100" "$(sis 300x300 160)"
 assert_eq "sign_in_size falls back to a 900x1100 dp page" "1440x1760" "$(sis '' 256)"
+# Floating desktops (no hint): the page fits the smallest screen, less 100x120 dp for bars and title bar
+assert_eq "sign_in_size fits a 1080p screen (GNOME at 100%)" "900x960" "$(KINDLE_SCREEN_PX=1920x1080 sis '' 160)"
+assert_eq "sign_in_size fits a 1080p screen at 125%" "1125x930" "$(KINDLE_SCREEN_PX=1920x1080 sis '' 200)"
+assert_eq "sign_in_size fits a 1366x768 screen" "900x648" "$(KINDLE_SCREEN_PX=1366x768 sis '' 160)"
+assert_eq "sign_in_size leaves a big screen's page alone" "1440x1760" "$(KINDLE_SCREEN_PX=3840x2160 sis '' 256)"
+assert_eq "sign_in_size keeps room for the page on a tiny screen" "360x480" "$(KINDLE_SCREEN_PX=400x500 sis '' 160)"
+assert_eq "sign_in_size prefers Kindle's last window to the screen" "930x1000" "$(KINDLE_SCREEN_PX=1920x1080 sis 930x1000 256)"
+assert_eq "sign_in_size prefers the setup window's size to the screen" "930x1000" \
+  "$(KINDLE_SCREEN_PX=1920x1080 KINDLE_WINDOW_HINT=581x625 KINDLE_DISPLAY_SCALE=1.6 sis '' 256)"
 state_set window_px ""
 
 # The checked-in server was rebuilt from the patch: it keeps flex displays at an even height
@@ -191,6 +190,52 @@ else
   printf '  FAIL avd_ram_mb unexpected value: %s\n' "$ram_default" >&2
   FAIL=$((FAIL + 1))
 fi
+
+# ensure_android_network, android_online, kindle_signed_in (stub adb)
+NET_STUB=$TMP/net-stub
+mkdir -p "$NET_STUB"
+cat >"$NET_STUB/adb" <<'EOF'
+#!/usr/bin/env bash
+shift 2 # -s SERIAL
+[[ ${1:-} == shell ]] && shift
+cmd="$*"
+if [[ $cmd == *"ip -4 route show table all"* ]]; then
+  if [[ -n ${MOCK_ROUTE_FLAG:-} && ! -f $MOCK_ROUTE_FLAG ]]; then
+    printf 'default dev dummy0 table 1002 proto static scope link\n'
+    printf '10.0.2.0/24 dev wlan0 proto kernel scope link src 10.0.2.16\n'
+  else
+    printf 'default via 10.0.2.2 dev wlan0 table 1016 proto static\n'
+  fi
+elif [[ $cmd == *"set-wifi-enabled disabled"* ]]; then
+  printf 'disabled\n' >>"${MOCK_NET_LOG:-/dev/null}"
+elif [[ $cmd == *"set-wifi-enabled enabled"* ]]; then
+  printf 'enabled\n' >>"${MOCK_NET_LOG:-/dev/null}"
+  [[ -z ${MOCK_ROUTE_FLAG:-} ]] || : >"$MOCK_ROUTE_FLAG"
+elif [[ $cmd == *"toybox nc"* ]]; then
+  exit "${MOCK_ONLINE_RC:-0}"
+elif [[ $cmd == *"map_data_storage.db"* ]]; then
+  printf '%s\n' "${MOCK_SIGNED_OUT-}"
+fi
+EOF
+chmod +x "$NET_STUB/adb"
+assert_eq "ensure_android_network passes immediately with a default route" "0" \
+  "$(KFL_SCRCPY_DIR="$NET_STUB" bash -c "source '$ROOT/lib.sh'; ensure_android_network emu 0; echo \$?")"
+net_log=$TMP/net-bounce.log
+route_flag=$TMP/route-restored
+bounce_rc=$(KFL_SCRCPY_DIR="$NET_STUB" MOCK_NET_LOG="$net_log" MOCK_ROUTE_FLAG="$route_flag" \
+  bash -c "source '$ROOT/lib.sh'; ensure_android_network emu 0; echo \$?")
+assert_eq "ensure_android_network recovers when default route is missing" "0" "$bounce_rc"
+assert_eq "ensure_android_network bounces Wi-Fi (disabled then enabled)" $'disabled\nenabled' "$(<"$net_log")"
+assert_eq "android_online returns 0 when Amazon is reachable" "0" \
+  "$(KFL_SCRCPY_DIR="$NET_STUB" MOCK_ONLINE_RC=0 bash -c "source '$ROOT/lib.sh'; android_online emu; echo \$?")"
+assert_eq "android_online returns non-zero when offline" "1" \
+  "$(KFL_SCRCPY_DIR="$NET_STUB" MOCK_ONLINE_RC=1 bash -c "source '$ROOT/lib.sh'; android_online emu && echo 0 || echo 1")"
+assert_eq "kindle_signed_in returns 0 for active Amazon account" "0" \
+  "$(KFL_SCRCPY_DIR="$NET_STUB" MOCK_SIGNED_OUT=1 bash -c "source '$ROOT/lib.sh'; rc=0; kindle_signed_in emu || rc=\$?; echo \$rc")"
+assert_eq "kindle_signed_in returns 1 when signed out" "1" \
+  "$(KFL_SCRCPY_DIR="$NET_STUB" MOCK_SIGNED_OUT=0 bash -c "source '$ROOT/lib.sh'; rc=0; kindle_signed_in emu || rc=\$?; echo \$rc")"
+assert_eq "kindle_signed_in returns 2 when account store is unknown" "2" \
+  "$(KFL_SCRCPY_DIR="$NET_STUB" MOCK_SIGNED_OUT="" bash -c "source '$ROOT/lib.sh'; rc=0; kindle_signed_in emu || rc=\$?; echo \$rc")"
 
 # --- Python helpers (apkcert.py & getkindle.py) ------------------------------------------------
 
@@ -395,12 +440,15 @@ fi
 # --- Flatpak mode tests ------------------------------------------------------------------------
 
 printf '==> Flatpak mode & helpers\n'
+# Its own runtime dir too: otherwise a Kindle running on this computer answers through its
+# control socket ($XDG_RUNTIME_DIR/app/<id>/control.sock) instead of the code under test.
 fp_env=(
   FLATPAK_ID=io.github.andrew_behery.KindleForLinux
   XDG_DATA_HOME="$TMP/fp-data"
   XDG_CACHE_HOME="$TMP/fp-cache"
+  XDG_RUNTIME_DIR="$TMP/fp-run"
 )
-mkdir -p "$TMP/fp-data" "$TMP/fp-cache"
+mkdir -p "$TMP/fp-data" "$TMP/fp-cache" "$TMP/fp-run"
 
 assert_eq "Flatpak lib.sh detects in_flatpak" "yes" \
   "$(env -u XDG_STATE_HOME "${fp_env[@]}" bash -c "source '$ROOT/lib.sh'; in_flatpak && echo yes")"
@@ -450,6 +498,12 @@ assert "- --socket=x11" in args and "- --socket=fallback-x11" not in args, "Flat
 # The Flatpak builds scrcpy's client with scrcpy's own (unreleased) physical-pixel commits.
 manifest = "\n".join(args)
 assert "- name: scrcpy-client" in manifest and "path: scrcpy-physical-pixels.patch" in manifest
+# ...then closing at once when the link drops (no "disconnected" icon), which `kindle` asks for.
+assert manifest.index("path: scrcpy-no-disconnect-icon.patch") > manifest.index("path: scrcpy-physical-pixels.patch")
+with open(os.path.join(root, "packaging/flatpak/scrcpy-no-disconnect-icon.patch")) as f:
+    assert 'getenv("SCRCPY_NO_DISCONNECT_ICON")' in f.read()
+with open(os.path.join(root, "kindle")) as f:
+    assert "SCRCPY_NO_DISCONNECT_ICON=1" in f.read()
 with open(os.path.join(root, "packaging/flatpak/scrcpy-physical-pixels.patch")) as f:
     patch = f.read()
 for commit in ("20cecf15c7047768adf38df99700657aa34fa0ea", "ddbffff0d712e8eeaf5b2dceda189dae13b1f481",
@@ -464,7 +518,74 @@ assert mod._measured_scale(layout) is None
 mod._save_measured_scale(layout, 1.6)
 assert mod._measured_scale(layout) == 1.6
 assert mod._measured_scale("eDP-1:960x540@2;DP-1:1920x1080@1") is None
-print("  ok   Flatpak Python helper, metainfo XML, X11 socket, scrcpy client patch & scale cache valid")
+
+# Tray icon: the sandbox may reach the tray; its menu; its pixmap format; the no-tray stop delay.
+assert "- --talk-name=org.kde.StatusNotifierWatcher" in args, "the tray needs the StatusNotifierWatcher"
+# The tray asks for a -symbolic glyph (trays tint it to their panel), which the Flatpak ships
+# under that name; tinting needs plain fills (GTK recolors fills, Omarchy paints through alpha).
+assert mod.TRAY_ICON == "io.github.andrew_behery.KindleForLinux-symbolic"
+assert f"/app/share/icons/hicolor/symbolic/apps/{mod.TRAY_ICON}.svg" in manifest
+glyph = ET.parse(os.path.join(root, "packaging/kindle-for-linux-symbolic.svg")).getroot()
+assert glyph.get("viewBox") == "0 0 16 16"
+assert not [e for e in glyph.iter() if e.get("stroke") or "stroke" in (e.get("style") or "")], "glyph must be fills only"
+try:
+    from gi.repository import Gio, GLib
+except ImportError:  # no PyGObject (CI): the D-Bus side is checked where the app runs
+    Gio = None
+if Gio is not None:
+    info = Gio.DBusNodeInfo.new_for_xml(mod.SNI_XML)
+    assert info.lookup_interface(mod.SNI_IFACE) and info.lookup_interface(mod.MENU_IFACE)
+    layout = GLib.Variant("(u(ia{sv}av))", (1, mod._menu_node(0, -1, [])))
+    _rev, (root_id, root_props, children) = layout.unpack()
+    assert root_id == 0 and root_props == {"children-display": "submenu"}
+    labels = [(c[0], c[1].get("label") or c[1].get("type")) for c in children]
+    assert labels == [(mod.TRAY_OPEN, "Open Kindle"), (2, "separator"), (mod.TRAY_QUIT, "Quit Kindle")], labels
+    assert GLib.Variant("(ia{sv}av)", mod._menu_node(0, 0, [])).unpack()[2] == []
+    assert mod._menu_props(mod.TRAY_QUIT, ["type"]) == {}
+    # Without the glyph installed (outside the Flatpak), the tray names the app's own icon: a tray
+    # that recolors -symbolic names would paint the full-color fallback as a solid square.
+    assert mod._Tray(lambda: None, lambda: None, lambda: None)._icon_name == mod.APP_ID
+# One RGBA pixel (red, half transparent) and one padded row → ARGB, network byte order.
+assert mod._rgba_to_argb(1, 2, 8, bytes([255, 0, 0, 128, 9, 9, 9, 9, 0, 0, 255, 255, 9, 9, 9, 9])) == \
+    bytes([128, 255, 0, 0, 255, 0, 0, 255])
+os.environ.pop("KINDLE_IDLE_STOP_MINUTES", None)
+assert mod._idle_stop_minutes() == 10
+os.environ["KINDLE_IDLE_STOP_MINUTES"] = "0"
+assert mod._idle_stop_minutes() == 0
+os.environ["KINDLE_IDLE_STOP_MINUTES"] = "soon"
+assert mod._idle_stop_minutes() == 10
+# The smallest screen in real pixels (KINDLE_SCREEN_PX): GDK's geometry times the scale it divided by.
+class _Geo:
+    def __init__(self, w, h): self.width, self.height = w, h
+class _Mon:
+    def __init__(self, w, h, sc): self._g, self._sc = _Geo(w, h), sc
+    def get_geometry(self): return self._g
+    def get_scale(self): return self._sc
+class _Mons:
+    def __init__(self, *m): self._m = m
+    def get_n_items(self): return len(self._m)
+    def get_item(self, i): return self._m[i]
+assert mod._smallest_screen_px(_Mons(_Mon(1920, 1080, 1))) == "1920x1080"
+assert mod._smallest_screen_px(_Mons(_Mon(1536, 864, 1.25))) == "1920x1080"  # GNOME at 125%
+assert mod._smallest_screen_px(_Mons(_Mon(2560, 1440, 1), _Mon(1080, 1920, 1))) == "1080x1440"  # one portrait
+assert mod._smallest_screen_px(_Mons()) == ""
+# Setup output reaches the window line by line as it's written, not in 256-byte batches.
+import subprocess, time
+proc = subprocess.Popen(["bash", "-c", "printf '==> Step\\n'; sleep 1.5; printf ' 42.0%%\\r 43.0%%\\rdone\\n'"],
+                        stdout=subprocess.PIPE)
+t0, seen = time.monotonic(), []
+mod._pump_lines(proc.stdout, lambda line, cr: seen.append((round(time.monotonic() - t0, 1), line, cr)))
+proc.wait()
+assert [(l, c) for _, l, c in seen] == [("==> Step", False), (" 42.0%", True), (" 43.0%", True), ("done", False)], seen
+assert seen[0][0] < 1.0, f"the first line waited for later output: {seen}"
+# Setup window: lines that are only a progress bar move the bar and aren't shown as text (curl's
+# last one ends with a newline); anything else is shown, and the bar pulses.
+for line in ("#" * 72 + " 100.0%", "  42.5%", "100.0%"):
+    assert mod.PROGRESS_LINE_RE.match(line), line
+for line in ("Downloading Android 15 (2 of 2, 1.7 GB)…", "Kindle 8.160.1.0", "Unpacking Android 15…",
+             "Checking the download…", "Signed with Amazon's Kindle certificate; 100% sure"):
+    assert not mod.PROGRESS_LINE_RE.match(line), line
+print("  ok   Flatpak Python helper, metainfo XML, X11 socket, scrcpy client patch, scale cache, tray, screen size & setup progress valid")
 PYFP
 PASS=$((PASS + 1))
 

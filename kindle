@@ -21,8 +21,19 @@ notify() {
   notify-send -a Kindle "${icon[@]}" "$@" || true
 }
 fail() { # TITLE [BODY]
+  rm -f "$STATE_DIR/bridge"
   notify -u critical "$@"
   die "$*"
+}
+# Kindle's window is closing only to reopen (you're signed in, or the link to Android dropped): say
+# so where the window was. The Flatpak app (KFL_BRIDGE=1) shows a card in its place until the next
+# window starts, when this file is removed; elsewhere, a notification.
+bridge() { # TITLE [BODY]
+  if [[ ${KFL_BRIDGE:-} == 1 ]]; then
+    printf '%s\n%s\n' "$1" "${2:-}" >"$STATE_DIR/bridge.tmp" && mv -f "$STATE_DIR/bridge.tmp" "$STATE_DIR/bridge"
+  else
+    notify "$@"
+  fi
 }
 # For messages: the command as installed, and the state folder as people would type it.
 CMD=$(state_get command)
@@ -88,20 +99,36 @@ android_root() { # $1 = serial
 }
 
 # Get Kindle to Amazon's sign-in page on Android's own (never shown) screen, where its controls
-# can be found by their text; Kindle's window then brings it over. 0 = on the page, 1 = no "Sign
-# In with Amazon" anywhere (already signed in), 2 = sign-in mode isn't possible here.
+# can be found by their text; Kindle's window then brings it over.
+#   0 = on Amazon's sign-in page
+#   1 = already signed in (confirmed from Kindle's account store)
+#   2 = sign-in mode isn't possible here (or button not found while signed out)
+#   3 = no internet connection in Android
 # Sets `serial` (elevated) and `sign_in_size` to the window screen's size.
 #
 # Android recreates a screen whose size or density changes, and a sign-in screen recreated midway
 # fails: Amazon then rejects the device registration ("InvalidValue"). So the page is opened at
 # exactly the size and density of the screen in Kindle's window, which stays that size until
 # you're signed in (the window scales it), and moves over unchanged.
-prepare_sign_in() { # $1 = density
-  local sbin
+prepare_sign_in() { # $1 = density, [$2 = force (skip account-store check)]
+  local sbin launch signed=0 rc=0
   sbin=$(scrcpy_bin)
   [[ -f $SECURE_SERVER && ( $sbin == "$SCRCPY_DIR/scrcpy" || $("$sbin" --version 2>/dev/null | awk 'NR == 1 { print $2 }') == 5.0.1 ) ]] || return 2
   serial=$(android_root "$serial") || return 2
-  local launch rc=0
+  # Stop the emulator's background Wi-Fi dhcpclient while root so it can't race with IpClient on
+  # a reconnect and wipe Android's IPv4 routes during sign-in.
+  kfl_adb -s "$serial" shell setprop ctl.stop dhcpclient_wifi >/dev/null 2>&1 || true
+  if [[ ${2:-} != force ]]; then
+    kindle_signed_in "$serial" || signed=$?
+    ((signed != 0)) || return 1
+  fi
+  if ! ensure_android_network "$serial" || ! android_online "$serial"; then
+    # Android's Wi-Fi may have been mid-reconnect; give it a moment and recheck once.
+    sleep 2
+    if ! ensure_android_network "$serial" 2 || ! android_online "$serial"; then
+      return 3
+    fi
+  fi
   sign_in_size=$(sign_in_size "$1")
   kfl_adb -s "$serial" shell "
     am force-stop '$KINDLE_PKG' >/dev/null 2>&1 || true
@@ -111,8 +138,12 @@ prepare_sign_in() { # $1 = density
   kfl_adb -s "$serial" logcat -c >/dev/null 2>&1 || true # watch_sign_in reads what follows
   launch=$(kfl_adb -s "$serial" shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$KINDLE_PKG" | tr -d '\r' | tail -n1)
   kfl_adb -s "$serial" shell am start --display 0 -n "$launch" >/dev/null 2>&1 || true
-  open_sign_in_page "$serial" || rc=1
-  return $rc
+  open_sign_in_page "$serial" || rc=$?
+  case $rc in
+    0) return 0 ;;
+    3) return 3 ;;
+    *) return 2 ;; # button not found ≠ already signed in: fall back to Android's own window
+  esac
 }
 
 # Current, override, and physical density of Android's display 0.
@@ -243,13 +274,24 @@ watch_app() { # $1 = scrcpy pid, $2 = window log, $3 = where this window's part 
 watch_sign_in() { # $1 = scrcpy pid
   local top seen=0 i retry
   while kill -0 "$1" 2>/dev/null; do
+    # Amazon registered Kindle (logcat was cleared when sign-in began): signed in. Switch now,
+    # while Kindle loads the library, rather than seconds later.
+    if kfl_adb -s "$serial" logcat -d -e 'Account registered with domain' 2>/dev/null |
+      grep -q 'Account registered with domain'; then
+      kfl_adb -s "$serial" shell sync >/dev/null 2>&1 || true
+      state_set signed_in_emulator 1
+      echo normal >"$STATE_DIR/reopen"
+      bridge "Signed in" "Opening your library…"
+      kill "$1" 2>/dev/null || true
+      return
+    fi
     top=$(kfl_adb -s "$serial" shell dumpsys activity activities 2>/dev/null | grep topResumedActivity || true)
     if [[ $top == *AuthPortalUIActivity* ]]; then
       seen=1
     elif ((seen)) && [[ $top == *"$KINDLE_PKG/"* && $top != *ThirdPartyUpgradePage* && $top != *TrialModeSignInActivity* ]]; then
       retry=0
       for i in 1 2 3 4 5 6; do # the registration takes a moment
-        if kfl_adb -s "$serial" logcat -d 2>/dev/null | grep -q "AccountManagerLogic: Register error"; then
+        if kfl_adb -s "$serial" logcat -d -e 'Register error' 2>/dev/null | grep -q "AccountManagerLogic: Register error"; then
           echo sign-in >"$STATE_DIR/reopen"
           kill "$1" 2>/dev/null || true
           return
@@ -265,10 +307,11 @@ watch_sign_in() { # $1 = scrcpy pid
       kfl_adb -s "$serial" shell sync >/dev/null 2>&1 || true
       state_set signed_in_emulator 1
       echo normal >"$STATE_DIR/reopen"
+      bridge "Signed in" "Opening your library…"
       kill "$1" 2>/dev/null || true
       return
     fi
-    sleep 2
+    sleep 1
   done
 }
 
@@ -281,7 +324,9 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
   exec 9>"$STATE_DIR/window.lock"
   flock -w 5 9 || exit 0
 
-  case $(android_state) in
+  local was_state
+  was_state=$(android_state)
+  case $was_state in
     STOPPED)
       notify "Starting Kindle…" "The first time after you log in, this takes about 20 seconds."
       start_android 240 || fail "Kindle couldn't start Android." "Details are in $STATE_DISPLAY."
@@ -290,12 +335,16 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
   esac
   if ! serial=$(android_connect 15); then
     # Android is up but unreachable (e.g. its core restarted after a crash). A fresh start fixes that.
+    was_state=STOPPED
     notify "Restarting Kindle…" "Android stopped responding, so Kindle is starting it again."
     stop_android
     start_android 240 || fail "Kindle couldn't restart Android." "Details are in $STATE_DISPLAY."
     serial=$(android_connect 60) || fail "Kindle can't reach Android." "Run \"$CMD --stop\", then open Kindle again."
   fi
   ensure_emulator_trimmed "$serial"
+  # Check Android's IPv4 route on cold starts and post-setup (recovers from the emulator's Wi-Fi
+  # dhcpclient race). Skipped on warm reopens (FROZEN) so reopening stays under a second.
+  [[ $was_state == FROZEN ]] || ensure_android_network "$serial" || true
   # Light or dark like the desktop (also followed live while the window is open, below).
   match_color_scheme "$serial"
 
@@ -318,16 +367,21 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
     case $prep in
       0) mode=sign-in ;;
       1)
-        state_set signed_in_emulator 1 # nothing to sign in to: already signed in
+        state_set signed_in_emulator 1 # confirmed signed in from Kindle's account store
         restore_main_screen keep-density
         [[ $1 != sign-in ]] || notify "You're already signed in to Amazon."
         ;;
       2)
-        # No secure screen possible here (no root, or incompatible scrcpy): sign in in a window
-        # showing Android's own screen instead.
+        # No secure screen possible here (no root, incompatible scrcpy, or sign-in button not
+        # found): sign in in a window showing Android's own screen instead.
         exec 9>&-
         sign_in_window
         return
+        ;;
+      3)
+        restore_main_screen keep-density
+        android_sleep || true
+        fail "No internet connection" "Connect to the internet, then open Kindle again to sign in to Amazon."
         ;;
     esac
   fi
@@ -340,6 +394,7 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
   # for Android to remove the virtual screen, then pause Android so it uses zero CPU.
   # shellcheck disable=SC2329
   _cleanup_window() {
+    rm -f "$STATE_DIR/bridge"
     if [[ -n ${_kfl_watcher_pid:-} ]]; then
       pkill -P "$_kfl_watcher_pid" 2>/dev/null || true
       kill "$_kfl_watcher_pid" 2>/dev/null || true
@@ -381,7 +436,7 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
       # clipboard sync on (otherwise it reaches Android as is).
       screen=(--new-display="$sign_in_size/$density")
       extra=(--legacy-paste)
-      notify "Sign in to Amazon" "Once you're signed in, Kindle opens your library."
+      notify "Sign in to Amazon" "Once you're signed in, this window reopens with your library."
     else
       set_display0_density "$serial" "$density" 1 "$cur_d"
       cur_d=$density
@@ -439,7 +494,11 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
     # stdbuf: scrcpy writes its log line by line (to a file it would hold lines back until exit).
     # No hover events or mipmaps: Kindle has no use for the one, and the picture is never scaled
     # down, so the other is wasted work.
-    env "${adb_env[@]}" "${server[@]}" SDL_APP_ID="$WINDOW_ID" SCRCPY_ICON_PATH="$KINDLE_ICON" \
+    rm -f "$STATE_DIR/bridge" # the next window is on its way: the card goes
+    # SCRCPY_NO_DISCONNECT_ICON: when the link to Android drops, close at once (the Flatpak's
+    # scrcpy, scrcpy-no-disconnect-icon.patch) instead of a blank window with a "disconnected"
+    # icon for 2 s; what follows reopens the window, with a card in between.
+    env "${adb_env[@]}" "${server[@]}" SDL_APP_ID="$WINDOW_ID" SCRCPY_ICON_PATH="$KINDLE_ICON" SCRCPY_NO_DISCONNECT_ICON=1 \
       stdbuf -oL -eL "$sbin" --serial="$serial" "${screen[@]}" \
       --start-app="$KINDLE_PKG" --window-title=Kindle --no-audio --no-mouse-hover --no-mipmaps "${extra[@]}" \
       >>"$log" 2>&1 </dev/null 9>&- &
@@ -462,10 +521,28 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
     fi
     reopen=""
     [[ ! -r $STATE_DIR/reopen ]] || reopen=$(<"$STATE_DIR/reopen")
+    # The link to Android can drop while the sign-in screen is up (seen on an Intel laptop 0.6 s
+    # after Amazon accepted the sign-in: adbd "write failed"), and the screen goes with it. Kindle
+    # may well be signed in by then: Amazon's "Account registered" line (logcat was cleared when
+    # sign-in began) says so. Then carry on to the library; else open the sign-in page again.
+    if [[ $mode == sign-in && -z $reopen ]] && ((rc != 0)) && serial=$(android_connect 15); then
+      if kfl_adb -s "$serial" logcat -d -e 'Account registered with domain' 2>/dev/null |
+        grep -q 'Account registered with domain'; then
+        kfl_adb -s "$serial" shell sync >/dev/null 2>&1 || true
+        state_set signed_in_emulator 1
+        printf '\n[kindle] The connection to Android dropped just after signing in; opening the library.\n\n' >>"$log"
+        bridge "Signed in" "Opening your library…"
+        reopen=normal
+      else
+        printf '\n[kindle] The connection to Android dropped during sign-in; opening the sign-in page again.\n\n' >>"$log"
+        bridge "Reconnecting…" "Amazon's sign-in page reopens in a moment."
+        reopen=needs-sign-in
+      fi
+    fi
     if [[ $reopen == normal ]]; then
       restore_main_screen keep-density
       mode=normal
-      notify "Signed in" "Opening your library…"
+      bridge "Signed in" "Opening your library…"
       continue
     elif [[ $reopen == sign-in ]]; then
       # Amazon rejected registration inside the virtual screen (e.g. AuthPortalUIActivity was
@@ -474,6 +551,7 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
       restore_main_screen
       kfl_adb -s "$serial" shell am force-stop "$KINDLE_PKG" >/dev/null 2>&1 || true
       trap - EXIT TERM HUP INT
+      rm -f "$STATE_DIR/bridge"
       pkill -P "$_kfl_color_pid" 2>/dev/null || true
       kill "$_kfl_color_pid" 2>/dev/null || true
       exec 9>&-
@@ -484,19 +562,22 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
       # signed out in Kindle, say): sign in in sign-in mode instead, as on a first open.
       sign_ins=$((sign_ins + 1))
       state_set signed_in_emulator ""
-      notify "Opening Amazon's sign-in page…"
+      [[ -e $STATE_DIR/bridge ]] || bridge "Opening Amazon's sign-in page…" "Kindle needs you to sign in to Amazon."
       local prep=0
-      prepare_sign_in "$density" || prep=$?
+      prepare_sign_in "$density" force || prep=$?
       cur_d=0
       if ((prep == 0)); then
         mode=sign-in
         continue
+      elif ((prep == 3)); then
+        restore_main_screen keep-density
+        fail "No internet connection" "Connect to the internet, then open Kindle again to sign in to Amazon."
       fi
       # Kindle did show its sign-in page, so it isn't signed in, even if Amazon's sign-in button
-      # couldn't be found (prep 1); or no secure screen is possible here (prep 2): sign in in
-      # Android's own window instead.
+      # couldn't be found or no secure screen is possible here: sign in in Android's own window.
       restore_main_screen
       trap - EXIT TERM HUP INT
+      rm -f "$STATE_DIR/bridge"
       pkill -P "$_kfl_color_pid" 2>/dev/null || true
       kill "$_kfl_color_pid" 2>/dev/null || true
       exec 9>&-
@@ -519,6 +600,7 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
       serial=$(android_connect 15); then
       drops=$((drops + 1))
       printf '\n[kindle] Lost the connection to Android; reopening the window (%d).\n\n' "$drops" >>"$log"
+      bridge "Reconnecting…" "Kindle's window reopens in a moment."
       continue
     fi
     break
@@ -540,7 +622,8 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
 
 # Take Kindle to Amazon's sign-in page: its "More" tab, then "Sign In with Amazon". They're found
 # by their text in Android's description of the screen (uiautomator), so this works whatever the
-# screen's size and layout. 1 if they don't turn up (e.g. already signed in).
+# screen's size and layout. 0 = on the sign-in page, 3 = Kindle reported no internet connection,
+# 1 = sign-in button didn't turn up.
 open_sign_in_page() { # $1 = serial
   local i found
   for i in $(seq 1 12); do
@@ -550,6 +633,10 @@ open_sign_in_page() { # $1 = serial
     found=$(ADB_TIMEOUT=20 kfl_adb -s "$1" exec-out uiautomator dump /dev/tty 2>/dev/null | python3 -c '
 import re, sys
 xml = sys.stdin.read()
+low = xml.lower()
+if "no internet connection" in low and "please check your" in low:
+    print("offline")
+    sys.exit(0)
 def center(want):
     for node in re.findall(r"<node [^>]*>", xml):
         label = " ".join(re.findall(r" (?:text|content-desc)=\"([^\"]*)\"", node)).strip().lower()
@@ -564,6 +651,9 @@ for name, want in (("signin", lambda l: l.startswith("sign in with amazon")), ("
         break
 ' 2>/dev/null || true)
     case $found in
+      offline)
+        return 3
+        ;;
       signin\ *)
         local x y
         read -r _ x y <<<"$found"
@@ -604,6 +694,7 @@ sign_in_window() {
     serial=$(android_connect 60) || fail "Kindle can't reach Android." "Run \"$CMD --stop\", then \"$CMD --sign-in\"."
   fi
   ensure_emulator_trimmed "$serial"
+  ensure_android_network "$serial" || true
   kfl_adb -s "$serial" shell wm density reset >/dev/null 2>&1 || true
   state_set display0_density ""
   kfl_adb -s "$serial" logcat -c >/dev/null 2>&1 || true
@@ -629,7 +720,7 @@ sign_in_window() {
     elif ((seen)) && [[ $top == *"$KINDLE_PKG/"* && $top != *ThirdPartyUpgradePage* && $top != *TrialModeSignInActivity* ]]; then
       retry=0 reg_err=0
       for i in 1 2 3 4 5 6; do # wait for async device registration before closing/handing off
-        if kfl_adb -s "$serial" logcat -d 2>/dev/null | grep -q "AccountManagerLogic: Register error"; then
+        if kfl_adb -s "$serial" logcat -d -e 'Register error' 2>/dev/null | grep -q "AccountManagerLogic: Register error"; then
           reg_err=1
           break
         fi

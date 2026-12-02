@@ -72,7 +72,8 @@ flatpak install --user --from https://andrew-behery.github.io/kindle-for-linux/k
    and checksum-verified; Google's Google-free images can't run ARM apps, and Kindle only ships
    ARM code), and switches off the Google apps and services Kindle doesn't need.
 3. Tunes Android for reading: no animations, no screen sleep, light or dark like your desktop,
-   and paused (no CPU use) whenever Kindle's window is closed.
+   and paused (no CPU use) whenever Kindle's window is closed (see [Use](#use) for how its
+   memory is freed).
 4. **Downloads Kindle** (Google Play's build, mirrored by
    [APKMirror](https://www.apkmirror.com/apk/amazon-mobile-llc/amazon-kindle/)), **checks it's signed
    with Amazon's Kindle certificate**, and installs it. Amazon's 14.x builds, which other stores
@@ -107,6 +108,16 @@ and **Stop Android (free memory)**.
 - The first open after logging in starts Android in the background (about 20 s, a bit longer in a
   power-saving mode; the same after **Stop Android**). After that, Android stays loaded but paused
   while Kindle is closed, so it reopens in about a second.
+- Paused, Android uses no CPU but still holds 2–3 GB of memory, so it never stays there unseen:
+  - **With a tray** (KDE, Cinnamon, XFCE, Ubuntu, Omarchy, and other desktops whose panel or bar
+    shows app icons), Kindle's icon is in it while Android is loaded. Click it to open Kindle;
+    its menu's **Quit Kindle** shuts Android down and frees the memory.
+  - **Without one** (GNOME as it comes on Fedora, Debian and others), Android stops by itself
+    10 minutes after you close Kindle. Until then Kindle is listed under **Background Apps** in
+    GNOME's quick settings, and its close button there quits it the same way. To keep Android
+    paused longer, or never stop it:
+    `flatpak override --user --env=KINDLE_IDLE_STOP_MINUTES=60 io.github.andrew_behery.KindleForLinux`
+    (`0` = never).
 - Kindle is light or dark like your desktop, and switches when your desktop does. It's read from
   the desktop portal, so it works on GNOME, KDE, Hyprland, Sway and others.
 - Kindle takes desktop keys and mouse buttons:
@@ -149,7 +160,7 @@ From a terminal, `flatpak run io.github.andrew_behery.KindleForLinux` opens Kind
 | CPU | x86_64 with virtualization (Intel VT-x or AMD-V) turned on in the firmware; in a virtual machine, nested virtualization |
 | KVM | `/dev/kvm` usable by you (most distros; otherwise setup shows the one command that fixes it) |
 | GPU | any: your GPU draws Android where it can, or the CPU (SwiftShader) on NVIDIA and in VMs without 3D |
-| Memory | 6 GB or more recommended, 4 GB minimum (Android holds about 2 GB while it runs; paused, Linux can compress it) |
+| Memory | 6 GB or more recommended, 4 GB minimum (Android holds 2–3 GB while it's loaded, open or paused; paused, Linux can compress it) |
 | Disk | about 6 GB in your home folder |
 | Desktop | Wayland or X11 |
 

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- Tray glyph: the app icon's open book and smile, as one solid shape. Desktops paint their
+       panel's text color through it (the -symbolic name, KDE's ColorScheme-Text). Scaled to fill
+       the canvas as other tray icons do (0.2-15.8 wide), or it looks smaller beside them. -->
+  <style id="current-color-scheme" type="text/css">.ColorScheme-Text { color:#2e3436; }</style>
+  <g class="ColorScheme-Text" fill="currentColor" transform="translate(8 8) scale(1.11) translate(-8 -8.35)">
+    <path d="M1 1.75h4.6c1.45 0 2.15.75 2.15 2v7.55c-.6-.5-1.4-.8-2.45-.8H1z"/>
+    <path d="M15 1.75h-4.6c-1.45 0-2.15.75-2.15 2v7.55c.6-.5 1.4-.8 2.45-.8H15z"/>
+    <path d="M4.1 12.4q3.9 2.1 7.8 0a.75.75 0 0 1 .7 1.32q-4.6 2.45-9.2 0a.75.75 0 0 1 .7-1.32z"/>
+  </g>
+</svg>

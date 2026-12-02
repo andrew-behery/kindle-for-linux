@@ -17,6 +17,8 @@ finish-args:
   - --device=dri
   - --device=kvm
   - --filesystem=xdg-download:ro
+  # Kindle's icon in the desktop's tray while Android is loaded in memory (Open / Quit Kindle).
+  - --talk-name=org.kde.StatusNotifierWatcher
 
 modules:
   # Google's prebuilt Android emulator bundles libXdmcp.so.6 linked against libbsd.so.0.
@@ -62,7 +64,9 @@ modules:
 
   # scrcpy's client (the window), built from the same v5.0.1 source with scrcpy's own fix for
   # blurry flex displays on HiDPI screens, which isn't in a release yet (see
-  # scrcpy-physical-pixels.patch). It replaces the prebuilt binary above; adb and the official
+  # scrcpy-physical-pixels.patch), and closing at once when the link drops instead of showing its
+  # "disconnected" icon for 2 s (scrcpy-no-disconnect-icon.patch). It replaces the prebuilt
+  # binary above; adb and the official
   # scrcpy-server still come from the release. Uses the runtime's SDL3 and FFmpeg (VP8 decoding).
   - name: scrcpy-client
     buildsystem: simple
@@ -77,6 +81,8 @@ modules:
         sha256: a24b996ac23d0f674d3237c00b39a97829d8acbe9e1657a6c216fd51ea488ee5
       - type: patch
         path: scrcpy-physical-pixels.patch
+      - type: patch
+        path: scrcpy-no-disconnect-icon.patch
 
   - name: kindle-for-linux
     buildsystem: simple
@@ -104,6 +110,8 @@ modules:
       - install -Dm 644 packaging/flatpak/io.github.andrew_behery.KindleForLinux.desktop /app/share/applications/io.github.andrew_behery.KindleForLinux.desktop
       - install -Dm 644 packaging/flatpak/io.github.andrew_behery.KindleForLinux.service /app/share/dbus-1/services/io.github.andrew_behery.KindleForLinux.service
       - install -Dm 644 packaging/kindle-for-linux.svg /app/share/icons/hicolor/scalable/apps/io.github.andrew_behery.KindleForLinux.svg
+      # The tray's glyph, which desktops tint to their panel's color.
+      - install -Dm 644 packaging/kindle-for-linux-symbolic.svg /app/share/icons/hicolor/symbolic/apps/io.github.andrew_behery.KindleForLinux-symbolic.svg
       - install -Dm 644 packaging/flatpak/io.github.andrew_behery.KindleForLinux.metainfo.xml /app/share/metainfo/io.github.andrew_behery.KindleForLinux.metainfo.xml
       - install -Dm 644 LICENSE /app/share/licenses/kindle-for-linux/LICENSE
     sources:

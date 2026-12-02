@@ -7,7 +7,11 @@ Why this exists inside Flatpak:
    this Gio.Application resident via hold() + the XDG Background portal lets Android stay
    paused in RAM between opens (~1 s reopen) while forwarding subsequent launches, desktop
    actions, and CLI commands (--status, --stop, --diagnostics, --verify) into the same
-   running sandbox instance over D-Bus.
+   running sandbox instance over D-Bus. Paused Android still holds 2-3 GB, so it's never
+   left there unseen: Kindle's icon sits in the desktop's tray while Android is loaded (Quit
+   Kindle frees it), and with no tray (stock GNOME) Android stops by itself
+   KINDLE_IDLE_STOP_MINUTES (10) after the window closes. The "quit" action stops Android
+   cleanly first; GNOME's Background Apps list uses it.
 2. Host terminal emulators aren't reachable inside the sandbox, so first-run setup gets a
    native GTK4/Libadwaita progress window with a FileChooser portal button for local APKs.
 3. Compositor CLI tools (hyprctl, swaymsg, kscreen-doctor, xrdb) aren't reachable inside
@@ -25,6 +29,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 
 APP_ID = os.environ.get("FLATPAK_ID") or "io.github.andrew_behery.KindleForLinux"
 SHARE_DIR = os.environ.get("KFL_SHARE_DIR") or (
@@ -38,6 +43,9 @@ APKMIRROR_URL = "https://www.apkmirror.com/apk/amazon-mobile-llc/amazon-kindle/"
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 PCT_RE = re.compile(r"(\d+(?:\.\d+)?)%")
+# A line that is only a progress bar: curl's "###   42.0%" (its last one ends with a newline, not
+# a carriage return) and install.sh's unpacking percentages.
+PROGRESS_LINE_RE = re.compile(r"^[#=>\-\s]*(\d+(?:\.\d+)?)%$")
 
 STATELESS_FLAGS = {"--version", "-V", "--help", "-h"}
 SYNC_CLI_FLAGS = {"--status", "--diagnostics", "--verify", "--density", "--uninstall"}
@@ -128,6 +136,23 @@ def _measure_scale_async(callback) -> None:
     win.present()
 
 
+def _smallest_screen_px(mons) -> str:
+    """The smallest width and height among the monitors, in real pixels ("WxH"), or "": a sign-in
+    page that fits it fits wherever a floating desktop opens Kindle's window (KINDLE_SCREEN_PX,
+    see sign_in_size in lib.sh). GDK's geometry is in its own units (logical on Wayland), times
+    the scale it divided by."""
+    sizes = []
+    for i in range(mons.get_n_items()):
+        m = mons.get_item(i)
+        g = m.get_geometry()
+        sc = m.get_scale() if hasattr(m, "get_scale") else m.get_scale_factor()
+        if g.width > 0 and g.height > 0 and sc and sc > 0:
+            sizes.append((int(g.width * sc + 0.5), int(g.height * sc + 0.5)))
+    if not sizes:
+        return ""
+    return f"{min(w for w, _ in sizes)}x{min(h for _, h in sizes)}"
+
+
 def _detect_display_env() -> dict[str, str]:
     return _display_env_and_layout()[0]
 
@@ -190,6 +215,9 @@ def _display_env_and_layout() -> tuple[dict[str, str], str | None]:
                 sc = max(sc or 1, round(dpi / 1024 / 96, 3))
         if sc and sc > 0:
             env["KINDLE_DISPLAY_SCALE"] = f"{sc:g}"
+        screen = _smallest_screen_px(mons)
+        if screen:
+            env["KINDLE_SCREEN_PX"] = screen
         return env, to_measure
     except Exception:
         pass
@@ -363,6 +391,445 @@ def _portal_set_status(message: str) -> None:
         pass
 
 
+# --- Tray icon ---------------------------------------------------------------------------------
+# Kindle's icon in the desktop's tray (KDE, Cinnamon, XFCE, Ubuntu's GNOME, Omarchy, waybar...)
+# while Android is loaded, with Open Kindle and Quit Kindle: closing the window keeps Android in
+# memory for a fast reopen, and the tray shows that and frees it. It's a StatusNotifierItem
+# with a com.canonical.dbusmenu menu, on a D-Bus connection of its own, so closing that
+# connection takes the icon out of every tray at once. Stock GNOME has no tray: there Android
+# stops by itself a while after the window closes (see KindleFlatpakApp._schedule_idle_stop).
+
+SNI_WATCHER = "org.kde.StatusNotifierWatcher"
+SNI_IFACE = "org.kde.StatusNotifierItem"
+SNI_PATH = "/StatusNotifierItem"
+MENU_IFACE = "com.canonical.dbusmenu"
+MENU_PATH = "/MenuBar"
+IDLE_STOP_MINUTES = 10  # KINDLE_IDLE_STOP_MINUTES overrides; 0 = never
+
+TRAY_OPEN, TRAY_QUIT = 1, 3
+TRAY_MENU: tuple[tuple[int, dict], ...] = (
+    (TRAY_OPEN, {"label": "Open Kindle"}),
+    (2, {"type": "separator"}),
+    (TRAY_QUIT, {"label": "Quit Kindle"}),
+)
+
+SNI_XML = """<node>
+ <interface name="org.kde.StatusNotifierItem">
+  <property name="Category" type="s" access="read"/>
+  <property name="Id" type="s" access="read"/>
+  <property name="Title" type="s" access="read"/>
+  <property name="Status" type="s" access="read"/>
+  <property name="WindowId" type="i" access="read"/>
+  <property name="IconName" type="s" access="read"/>
+  <property name="IconPixmap" type="a(iiay)" access="read"/>
+  <property name="OverlayIconName" type="s" access="read"/>
+  <property name="AttentionIconName" type="s" access="read"/>
+  <property name="AttentionMovieName" type="s" access="read"/>
+  <property name="ToolTip" type="(sa(iiay)ss)" access="read"/>
+  <property name="ItemIsMenu" type="b" access="read"/>
+  <property name="Menu" type="o" access="read"/>
+  <property name="IconThemePath" type="s" access="read"/>
+  <method name="ContextMenu"><arg name="x" type="i" direction="in"/><arg name="y" type="i" direction="in"/></method>
+  <method name="Activate"><arg name="x" type="i" direction="in"/><arg name="y" type="i" direction="in"/></method>
+  <method name="SecondaryActivate"><arg name="x" type="i" direction="in"/><arg name="y" type="i" direction="in"/></method>
+  <method name="Scroll"><arg name="delta" type="i" direction="in"/><arg name="orientation" type="s" direction="in"/></method>
+  <signal name="NewTitle"/>
+  <signal name="NewIcon"/>
+  <signal name="NewToolTip"/>
+  <signal name="NewStatus"><arg name="status" type="s"/></signal>
+ </interface>
+ <interface name="com.canonical.dbusmenu">
+  <property name="Version" type="u" access="read"/>
+  <property name="TextDirection" type="s" access="read"/>
+  <property name="Status" type="s" access="read"/>
+  <property name="IconThemePath" type="as" access="read"/>
+  <method name="GetLayout">
+   <arg name="parentId" type="i" direction="in"/><arg name="recursionDepth" type="i" direction="in"/>
+   <arg name="propertyNames" type="as" direction="in"/>
+   <arg name="revision" type="u" direction="out"/><arg name="layout" type="(ia{sv}av)" direction="out"/>
+  </method>
+  <method name="GetGroupProperties">
+   <arg name="ids" type="ai" direction="in"/><arg name="propertyNames" type="as" direction="in"/>
+   <arg name="properties" type="a(ia{sv})" direction="out"/>
+  </method>
+  <method name="GetProperty">
+   <arg name="id" type="i" direction="in"/><arg name="name" type="s" direction="in"/>
+   <arg name="value" type="v" direction="out"/>
+  </method>
+  <method name="Event">
+   <arg name="id" type="i" direction="in"/><arg name="eventId" type="s" direction="in"/>
+   <arg name="data" type="v" direction="in"/><arg name="timestamp" type="u" direction="in"/>
+  </method>
+  <method name="EventGroup">
+   <arg name="events" type="a(isvu)" direction="in"/><arg name="idErrors" type="ai" direction="out"/>
+  </method>
+  <method name="AboutToShow">
+   <arg name="id" type="i" direction="in"/><arg name="needUpdate" type="b" direction="out"/>
+  </method>
+  <method name="AboutToShowGroup">
+   <arg name="ids" type="ai" direction="in"/>
+   <arg name="updatesNeeded" type="ai" direction="out"/><arg name="idErrors" type="ai" direction="out"/>
+  </method>
+  <signal name="ItemsPropertiesUpdated">
+   <arg name="updatedProps" type="a(ia{sv})"/><arg name="removedProps" type="a(ias)"/>
+  </signal>
+  <signal name="LayoutUpdated"><arg name="revision" type="u"/><arg name="parent" type="i"/></signal>
+ </interface>
+</node>"""
+
+
+def _idle_stop_minutes() -> int:
+    """Minutes Android stays paused after the window closes when there's no tray; 0 = always."""
+    raw = os.environ.get("KINDLE_IDLE_STOP_MINUTES", "")
+    return int(raw) if raw.isdigit() else IDLE_STOP_MINUTES
+
+
+def _menu_props(item_id: int, names: list[str] | tuple = ()) -> dict:
+    """A tray menu item's dbusmenu properties (all of them, or just `names`), as GVariants."""
+    from gi.repository import GLib
+
+    items = {0: {"children-display": "submenu"}, **dict(TRAY_MENU)}
+    return {
+        k: GLib.Variant("b" if isinstance(v, bool) else "s", v)
+        for k, v in items.get(item_id, {}).items()
+        if not names or k in names
+    }
+
+
+def _menu_node(item_id: int, depth: int, names: list[str] | tuple = ()) -> tuple:
+    """dbusmenu's (ia{sv}av) layout of `item_id` and, `depth` levels down (-1: all), its children."""
+    from gi.repository import GLib
+
+    children = []
+    if item_id == 0 and depth != 0:
+        children = [GLib.Variant("(ia{sv}av)", _menu_node(i, depth - 1, names)) for i, _ in TRAY_MENU]
+    return (item_id, _menu_props(item_id, names), children)
+
+
+def _rgba_to_argb(width: int, height: int, rowstride: int, rgba: bytes) -> bytes:
+    """RGBA rows (GdkPixbuf's layout) as the ARGB32, network byte order a tray icon pixmap is."""
+    packed = b"".join(rgba[y * rowstride : y * rowstride + width * 4] for y in range(height))
+    argb = bytearray(len(packed))
+    argb[0::4], argb[1::4], argb[2::4], argb[3::4] = packed[3::4], packed[0::4], packed[1::4], packed[2::4]
+    return bytes(argb)
+
+
+TRAY_ICON = f"{APP_ID}-symbolic"
+
+
+def _tray_icon_theme_path() -> str:
+    """Where a tray outside the sandbox finds TRAY_ICON when it doesn't search Flatpak's exported
+    icons: this app's own files, at their path on the host."""
+    if not os.path.isfile(f"/app/share/icons/hicolor/symbolic/apps/{TRAY_ICON}.svg"):
+        return ""
+    try:
+        with open("/.flatpak-info", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("app-path="):
+                    return os.path.join(line.split("=", 1)[1].strip(), "share", "icons")
+    except OSError:
+        pass
+    return ""
+
+
+def _icon_pixmaps() -> list[tuple[int, int, bytes]]:
+    """The full-color app icon at tray sizes, for a tray that finds no icon by name (most find
+    TRAY_ICON, the glyph they tint to their panel's color) and for tooltips."""
+    for path in (
+        f"/app/share/icons/hicolor/scalable/apps/{APP_ID}.svg",
+        os.path.join(SHARE_DIR, "packaging", "kindle-for-linux.svg"),
+    ):
+        if os.path.isfile(path):
+            break
+    else:
+        return []
+    try:
+        import gi
+
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf
+
+        out = []
+        for size in (22, 32, 48, 64):
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_size(path, size, size)
+            if not pb.get_has_alpha():
+                pb = pb.add_alpha(False, 0, 0, 0)
+            w, h = pb.get_width(), pb.get_height()
+            out.append((w, h, _rgba_to_argb(w, h, pb.get_rowstride(), pb.get_pixels())))
+        return out
+    except Exception:
+        return []
+
+
+class _Tray:
+    def __init__(self, on_open, on_quit, on_change) -> None:
+        self._on_open = on_open  # all three run on the main loop
+        self._on_quit = on_quit
+        self._on_change = on_change  # the icon appeared in or left the tray
+        self._conn = None  # the icon's own connection
+        self._reg_ids: list[int] = []
+        self._watcher = False  # a tray is running
+        self._wanted = False
+        self._shown = False
+        self._tooltip = ""
+        self._pixmaps: list[tuple[int, int, bytes]] | None = None
+        self._theme_path = _tray_icon_theme_path()
+        # The glyph by name only when it's there to be found: a tray that recolors -symbolic icons
+        # (Omarchy's paints its color through the icon's alpha) would otherwise fall back to the
+        # full-color pixmap, fully opaque, and paint a solid square. Then the app's own icon, as is.
+        self._icon_name = TRAY_ICON if self._theme_path else APP_ID
+        self._info = None
+
+    @property
+    def shown(self) -> bool:
+        """Kindle's icon is in a tray right now."""
+        return self._shown
+
+    def start(self) -> None:
+        from gi.repository import Gio
+
+        Gio.bus_watch_name(
+            Gio.BusType.SESSION,
+            SNI_WATCHER,
+            Gio.BusNameWatcherFlags.NONE,
+            lambda *_a: self._set_watcher(True),
+            lambda *_a: self._set_watcher(False),
+        )
+
+    def show(self, tooltip: str) -> None:
+        self._wanted = True
+        self.set_tooltip(tooltip)
+        if self._watcher and self._conn is None:
+            self._register()
+
+    def hide(self) -> None:
+        self._wanted = False
+        self._drop()
+
+    def set_tooltip(self, text: str) -> None:
+        if text == self._tooltip:
+            return
+        self._tooltip = text
+        if self._conn is not None:
+            try:
+                self._conn.emit_signal(None, SNI_PATH, SNI_IFACE, "NewToolTip", None)
+            except Exception:
+                pass
+
+    def _set_watcher(self, present: bool) -> None:
+        self._watcher = present
+        self._drop()  # a new tray needs a new registration; a gone one has no icon
+        if present and self._wanted:
+            self._register()
+
+    def _register(self) -> None:
+        from gi.repository import Gio, GLib
+
+        try:
+            if self._info is None:
+                self._info = Gio.DBusNodeInfo.new_for_xml(SNI_XML)
+            if self._pixmaps is None:
+                self._pixmaps = _icon_pixmaps()
+            addr = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None)
+            conn = Gio.DBusConnection.new_for_address_sync(
+                addr,
+                Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+                None,
+                None,
+            )
+            # register_object_with_closures2 (GLib 2.84+) replaces PyGObject's deprecated register_object.
+            register = getattr(conn, "register_object_with_closures2", None) or conn.register_object
+            for path, iface in ((SNI_PATH, SNI_IFACE), (MENU_PATH, MENU_IFACE)):
+                self._reg_ids.append(
+                    register(path, self._info.lookup_interface(iface), self._on_call, self._on_get, None)
+                )
+        except Exception:
+            self._reg_ids = []
+            return
+        self._conn = conn
+
+        def _done(c, res) -> None:
+            try:
+                c.call_finish(res)
+            except Exception:
+                if self._conn is c:
+                    self._drop()
+                return
+            if self._conn is c:
+                self._shown = True
+                self._on_change()
+
+        conn.call(
+            SNI_WATCHER,
+            "/StatusNotifierWatcher",
+            SNI_WATCHER,
+            "RegisterStatusNotifierItem",
+            GLib.Variant("(s)", (conn.get_unique_name(),)),
+            None,
+            Gio.DBusCallFlags.NONE,
+            5000,
+            None,
+            _done,
+        )
+
+    def _drop(self) -> None:
+        conn, self._conn = self._conn, None
+        was_shown, self._shown = self._shown, False
+        if conn is not None:
+            for reg_id in self._reg_ids:
+                conn.unregister_object(reg_id)
+            try:
+                conn.close_sync(None)
+            except Exception:
+                pass
+        self._reg_ids = []
+        if was_shown:
+            self._on_change()
+
+    def _on_get(self, _conn, _sender, _path, iface, prop):
+        from gi.repository import GLib
+
+        if iface == MENU_IFACE:
+            return {
+                "Version": GLib.Variant("u", 3),
+                "TextDirection": GLib.Variant("s", "ltr"),
+                "Status": GLib.Variant("s", "normal"),
+                "IconThemePath": GLib.Variant("as", []),
+            }.get(prop)
+        pixmaps = self._pixmaps or []
+        values = {
+            "Category": ("s", "ApplicationStatus"),
+            "Id": ("s", APP_ID),
+            "Title": ("s", "Kindle"),
+            "Status": ("s", "Active"),
+            "WindowId": ("i", 0),
+            "IconName": ("s", self._icon_name),
+            "IconPixmap": ("a(iiay)", pixmaps),
+            "OverlayIconName": ("s", ""),
+            "AttentionIconName": ("s", ""),
+            "AttentionMovieName": ("s", ""),
+            "ToolTip": ("(sa(iiay)ss)", ("", pixmaps, "Kindle", self._tooltip)),
+            "ItemIsMenu": ("b", False),
+            "Menu": ("o", MENU_PATH),
+            "IconThemePath": ("s", self._theme_path),
+        }
+        if prop not in values:
+            return None
+        sig, value = values[prop]
+        return GLib.Variant(sig, value)
+
+    def _clicked(self, item_id: int) -> None:
+        from gi.repository import GLib
+
+        if item_id == TRAY_OPEN:
+            GLib.idle_add(lambda: self._on_open() and False)
+        elif item_id == TRAY_QUIT:
+            GLib.idle_add(lambda: self._on_quit() and False)
+
+    def _on_call(self, _conn, _sender, _path, iface, method, params, invocation) -> None:
+        from gi.repository import GLib
+
+        args = params.unpack()
+        if iface == SNI_IFACE:
+            if method in ("Activate", "SecondaryActivate"):
+                self._clicked(TRAY_OPEN)
+            invocation.return_value(None)
+            return
+        if method == "GetLayout":
+            parent, depth, names = args
+            invocation.return_value(GLib.Variant("(u(ia{sv}av))", (1, _menu_node(parent, depth, names))))
+        elif method == "GetGroupProperties":
+            ids, names = args
+            ids = ids or [0] + [i for i, _ in TRAY_MENU]
+            invocation.return_value(GLib.Variant("(a(ia{sv}))", ([(i, _menu_props(i, names)) for i in ids],)))
+        elif method == "GetProperty":
+            item_id, name = args
+            value = _menu_props(item_id, [name]).get(name)
+            if value is None:
+                invocation.return_dbus_error("com.canonical.dbusmenu.Error", f"no property {name}")
+            else:
+                invocation.return_value(GLib.Variant("(v)", (value,)))
+        elif method == "Event":
+            if args[1] == "clicked":
+                self._clicked(args[0])
+            invocation.return_value(None)
+        elif method == "EventGroup":
+            for item_id, event_id, _data, _ts in args[0]:
+                if event_id == "clicked":
+                    self._clicked(item_id)
+            invocation.return_value(GLib.Variant("(ai)", ([],)))
+        elif method == "AboutToShow":
+            invocation.return_value(GLib.Variant("(b)", (False,)))
+        elif method == "AboutToShowGroup":
+            invocation.return_value(GLib.Variant("(aiai)", ([], [])))
+        else:
+            invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
+
+
+def _pump_lines(stream, on_line) -> None:
+    """Call on_line(text, ended_by_cr) for each line (or carriage-return progress update) of a
+    pipe as soon as it's written, until EOF. read1, not read(n): on a pipe read(n) waits for n
+    bytes, so a quiet step's lines (a heading, an unpacking percentage) sat unseen until more
+    output came, and setup looked stuck."""
+    buf = bytearray()
+    while True:
+        chunk = stream.read1(4096)
+        if not chunk:
+            break
+        for byte in chunk:
+            if byte in (10, 13):  # \n or \r
+                if buf:
+                    on_line(buf.decode("utf-8", "replace"), byte == 13)
+                    buf.clear()
+            else:
+                buf.append(byte)
+    if buf:
+        on_line(buf.decode("utf-8", "replace"), False)
+
+
+def _build_bridge_window(on_close):
+    """The card shown where Kindle's window was while it closes only to reopen (signed in, or the
+    link to Android dropped): a spinner, a title and a line. Returns (window, set_text)."""
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw, Gtk
+
+    Adw.init()  # also after GTK alone was initialized (screen measuring): light/dark, styles
+
+    win = Adw.Window(title="Kindle")
+    win.set_default_size(420, 260)
+    toolbar_view = Adw.ToolbarView()
+    toolbar_view.add_top_bar(Adw.HeaderBar())
+
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+    box.set_valign(Gtk.Align.CENTER)
+    box.set_halign(Gtk.Align.CENTER)
+    box.set_margin_start(24)
+    box.set_margin_end(24)
+    box.set_margin_bottom(24)
+    spinner = Adw.Spinner() if hasattr(Adw, "Spinner") else Gtk.Spinner(spinning=True)
+    spinner.set_size_request(40, 40)
+    box.append(spinner)
+    title_lbl = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER)
+    title_lbl.add_css_class("title-2")
+    box.append(title_lbl)
+    body_lbl = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER)
+    body_lbl.add_css_class("dim-label")
+    box.append(body_lbl)
+    toolbar_view.set_content(box)
+    win.set_content(toolbar_view)
+
+    def set_text(title: str, body: str) -> None:
+        title_lbl.set_text(title)
+        body_lbl.set_text(body)
+        body_lbl.set_visible(bool(body))
+
+    win.connect("close-request", lambda _w: on_close() or False)
+    return win, set_text
+
+
 def _build_setup_window(controller: "KindleFlatpakApp", initial_apk: str | None, after_setup: str | None):
     import gi
 
@@ -370,8 +837,7 @@ def _build_setup_window(controller: "KindleFlatpakApp", initial_apk: str | None,
     gi.require_version("Adw", "1")
     from gi.repository import Adw, Gio, GLib, Gtk
 
-    if not Gtk.is_initialized():
-        Adw.init()
+    Adw.init()  # also after GTK alone was initialized (screen measuring): light/dark, styles
 
     win = Adw.Window(title="Kindle for Linux Setup")
     win.set_default_size(580, 420)
@@ -470,6 +936,7 @@ def _build_setup_window(controller: "KindleFlatpakApp", initial_apk: str | None,
         "apk_arg": initial_apk,
         "saw_apk_fail": False,
         "closed": False,
+        "handoff": False,  # setup finished; up until Kindle's window is about to appear
     }
 
     def append_log(line: str) -> None:
@@ -489,7 +956,7 @@ def _build_setup_window(controller: "KindleFlatpakApp", initial_apk: str | None,
             return
 
         def _tick() -> bool:
-            if state["closed"] or state["proc"] is None:
+            if state["closed"] or (state["proc"] is None and not state["handoff"]):
                 state["pulse_id"] = 0
                 return False
             if not state["determinate"]:
@@ -504,8 +971,8 @@ def _build_setup_window(controller: "KindleFlatpakApp", initial_apk: str | None,
         clean = strip_ansi(raw).strip()
         if not clean:
             return
-        pct_match = PCT_RE.search(clean)
-        if is_cr and pct_match:
+        pct_match = PCT_RE.search(clean) if is_cr else PROGRESS_LINE_RE.match(clean)
+        if pct_match:
             try:
                 pct = max(0.0, min(100.0, float(pct_match.group(1))))
                 state["determinate"] = True
@@ -516,9 +983,12 @@ def _build_setup_window(controller: "KindleFlatpakApp", initial_apk: str | None,
                 pass
             return
 
+        # Anything else says what's happening now, which has no percentage of its own (checking,
+        # unpacking, starting Android): the bar goes back to pulsing, so it never sits at a
+        # finished download's 100%.
+        state["determinate"] = False
+        progress.set_show_text(False)
         if clean.startswith("==> "):
-            state["determinate"] = False
-            progress.set_show_text(False)
             step_lbl.set_text(clean[4:])
             detail_lbl.set_text("")
         elif clean.startswith("Error: "):
@@ -538,18 +1008,30 @@ def _build_setup_window(controller: "KindleFlatpakApp", initial_apk: str | None,
         if rc == 0:
             title_lbl.set_text("Setup complete")
             step_lbl.set_text("Opening Kindle…")
-            progress.set_fraction(1.0)
-            progress.set_show_text(False)
             cancel_btn.set_sensitive(False)
+            if after_setup not in ("open", "sign-in"):
+                progress.set_fraction(1.0)
+                progress.set_show_text(False)
+                GLib.timeout_add(450, lambda: win.close() and False)
+                return
+            # Kindle takes a while to come up the first time (half a minute until Amazon's sign-in
+            # page): this window stays, pulsing, until Kindle's is about to appear (launch_kindle
+            # closes it then), so there's never a moment with nothing on screen.
+            detail_lbl.set_text(
+                "Starting Kindle. The first time, it then opens Amazon's sign-in page: about half a minute."
+            )
+            state["handoff"] = True
+            state["determinate"] = False
+            progress.set_show_text(False)
+            start_pulse()
 
             def _launch_next() -> bool:
-                if not state["closed"]:
+                sign_in = after_setup == "sign-in"
+                if state["closed"]:
+                    controller.launch_kindle(sign_in=sign_in)
+                else:
                     controller.note_setup_window(win)
-                    win.close()
-                if after_setup == "sign-in":
-                    controller.launch_kindle(sign_in=True)
-                elif after_setup == "open":
-                    controller.launch_kindle(sign_in=False)
+                    controller.launch_kindle(sign_in=sign_in, setup_win=win)
                 return False
 
             GLib.timeout_add(450, _launch_next)
@@ -609,21 +1091,7 @@ def _build_setup_window(controller: "KindleFlatpakApp", initial_apk: str | None,
                 )
                 state["proc"] = proc
                 assert proc.stdout is not None
-                buf = bytearray()
-                while True:
-                    chunk = proc.stdout.read(256)
-                    if not chunk:
-                        break
-                    for byte in chunk:
-                        if byte in (10, 13):  # \n or \r
-                            if buf:
-                                line = buf.decode("utf-8", "replace")
-                                GLib.idle_add(handle_line, line, byte == 13)
-                                buf.clear()
-                        else:
-                            buf.append(byte)
-                if buf:
-                    GLib.idle_add(handle_line, buf.decode("utf-8", "replace"), False)
+                _pump_lines(proc.stdout, lambda line, cr: GLib.idle_add(handle_line, line, cr))
                 rc = proc.wait()
             except Exception as exc:
                 GLib.idle_add(handle_line, f"Error: {exc}", False)
@@ -710,11 +1178,19 @@ class KindleFlatpakApp:
         self._setup_held = False
         self._measuring_scale = False
         self._window_hint: str | None = None
+        self._bridge_win = None  # the card while Kindle's window reopens (see _watch_bridge)
+        self._bridge_set_text = None
+        self._bridge_text = ""
+        self._bridge_dismissed = ""  # a card you closed yourself stays closed
+        self._bridge_tick = 0
         self._kindle_proc: subprocess.Popen | None = None
         self._setup_win = None
         self._stopping = False
+        self._reopen_after_stop: bool | None = None
         self._ctrl_sock: socket.socket | None = None
         self._ctrl_sock_path = ""
+        self._tray: _Tray | None = None
+        self._idle_stop_id = 0
         # Set on the main thread (GTK isn't thread-safe), read by the CLI threads.
         self._display_env: dict[str, str] = {}
 
@@ -882,10 +1358,23 @@ class KindleFlatpakApp:
             ("sign-in", lambda _a, _p: self.launch_kindle(sign_in=True)),
             ("setup", lambda _a, _p: self.open_setup(initial_apk=None, after_setup="open")),
             ("stop", lambda _a, _p: self._stop_async(cmdline=None)),
+            # GNOME's Background Apps close button asks for "quit", and kills the whole sandbox
+            # (Android with it, mid-write) when an app has none.
+            ("quit", lambda _a, _p: self.quit_clean()),
         ):
             act = Gio.SimpleAction.new(name, None)
             act.connect("activate", cb)
             app.add_action(act)
+
+        try:
+            self._tray = _Tray(
+                on_open=lambda: self.launch_kindle(sign_in=False),
+                on_quit=self.quit_clean,
+                on_change=self._on_tray_change,
+            )
+            self._tray.start()
+        except Exception:
+            self._tray = None
 
     def _on_activate(self, _app) -> None:
         self.launch_kindle(sign_in=False)
@@ -897,17 +1386,78 @@ class KindleFlatpakApp:
             _portal_request_background(
                 "Keep Android paused in the background so Kindle reopens in about a second."
             )
+        if self._tray is not None:
+            self._tray.show("Kindle is open")
 
     def _release_background(self) -> None:
+        self._cancel_idle_stop()
         if self._bg_held:
             self._bg_held = False
             self.app.release()
+        if self._tray is not None:
+            self._tray.hide()
+
+    def _window_open(self) -> bool:
+        with self._lock:
+            return self._kindle_proc is not None and self._kindle_proc.poll() is None
+
+    def _on_window_closed(self) -> None:
+        """Kindle's window closed and Android is paused, still in memory: say where to free it, in
+        the tray; with no tray, free it by itself a while later."""
+        if self._tray is not None and self._tray.shown:
+            self._cancel_idle_stop()
+            msg = "Android is paused in the background so Kindle reopens fast. Quit Kindle here to free its memory."
+            self._tray.set_tooltip(msg)
+            _portal_set_status("Android is paused in the background for fast reopening")
+        else:
+            self._schedule_idle_stop()
+
+    def _on_tray_change(self) -> None:
+        """The icon appeared in a tray, or its tray went away (a bar restarted, say)."""
+        if self._bg_held and not self._stopping and not self._window_open():
+            self._on_window_closed()
+
+    def _schedule_idle_stop(self) -> None:
+        from gi.repository import GLib
+
+        if self._idle_stop_id:
+            return
+        minutes = _idle_stop_minutes()
+        if minutes == 0:
+            _portal_set_status("Android is paused in the background for fast reopening")
+            return
+        _portal_set_status(f"Android stops in {minutes} minute{'s' if minutes != 1 else ''} to free its memory")
+        self._idle_stop_id = GLib.timeout_add_seconds(minutes * 60, self._idle_stop)
+
+    def _cancel_idle_stop(self) -> None:
+        from gi.repository import GLib
+
+        if self._idle_stop_id:
+            GLib.source_remove(self._idle_stop_id)
+            self._idle_stop_id = 0
+
+    def _idle_stop(self) -> bool:
+        self._idle_stop_id = 0
+        if self._bg_held and not self._stopping and not self._window_open():
+            self._stop_async(cmdline=None)
+        return False
+
+    def quit_clean(self, force_exit: bool = False) -> None:
+        """Shut Android down cleanly and exit: the tray's Quit, GNOME's Background Apps, SIGTERM."""
+        if self._stopping:
+            if force_exit:
+                self._reopen_after_stop = None
+            return
+        self._stopping = True
+        self._reopen_after_stop = None
+        self._cancel_idle_stop()
+        if self._tray is not None:
+            self._tray.hide()
+        _portal_set_status("Stopping Android…")
+        self._stop_async(cmdline=None, quit_after=True, allow_reopen=not force_exit)
 
     def _on_signal(self) -> bool:
-        if self._stopping:
-            return False
-        self._stopping = True
-        self._stop_async(cmdline=None, quit_after=True)
+        self.quit_clean(force_exit=True)
         return False
 
     def open_setup(self, initial_apk: str | None = None, after_setup: str | None = "open") -> None:
@@ -950,19 +1500,33 @@ class KindleFlatpakApp:
         except Exception:
             pass
 
-    def launch_kindle(self, sign_in: bool = False) -> None:
+    def launch_kindle(self, sign_in: bool = False, setup_win=None) -> None:
+        """Open Kindle's window. setup_win: the setup window that has just finished, which stays
+        up until Kindle's window is about to appear and then closes (_close_when_window_starts)."""
         from gi.repository import GLib
 
-        if self._setup_win is not None:
+        def _drop_setup_win() -> None:
+            if setup_win is not None and self._setup_win is setup_win:
+                setup_win.close()
+
+        if self._stopping:
+            _drop_setup_win()
+            # Reopened right after Quit while Android is still powering off (~10 s): don't drop
+            # the launch; reopen as soon as the clean shutdown finishes.
+            self._reopen_after_stop = bool(self._reopen_after_stop or sign_in)
+            return
+        if self._setup_win is not None and self._setup_win is not setup_win:
             self._setup_win.present()
             return
         if needs_setup():
+            _drop_setup_win()
             self.open_setup(initial_apk=None, after_setup="sign-in" if sign_in else "open")
             return
-        with self._lock:
-            if self._kindle_proc is not None and self._kindle_proc.poll() is None:
-                return
+        if self._window_open():
+            _drop_setup_win()
+            return
 
+        self._cancel_idle_stop()
         self._hold_background()
         # Again each time: the desktop's scale can change.
         self._display_env, to_measure = _display_env_and_layout()
@@ -973,19 +1537,23 @@ class KindleFlatpakApp:
                 if scale is not None:
                     _save_measured_scale(to_measure, scale)
                 self._measuring_scale = False
-                self.launch_kindle(sign_in=sign_in)
+                self.launch_kindle(sign_in=sign_in, setup_win=setup_win)
 
             _measure_scale_async(_measured)
             return
         if self._measuring_scale:
+            _drop_setup_win()
             return
         env = self._kindle_env()
+        env["KFL_BRIDGE"] = "1"  # `kindle` asks for the card instead of notifying (see _watch_bridge)
         if self._window_hint:
             env.setdefault("KINDLE_WINDOW_HINT", self._window_hint)
             self._window_hint = None
 
         cmd = [KINDLE_BIN] + (["--sign-in"] if sign_in else [])
         _portal_set_status("Kindle is open")
+        if self._tray is not None:
+            self._tray.set_tooltip("Kindle is open")
 
         def _runner() -> None:
             try:
@@ -999,15 +1567,102 @@ class KindleFlatpakApp:
                 alive = android_is_alive()
 
                 def _after() -> bool:
+                    if self._stopping or self._window_open():
+                        return False
                     if alive:
-                        _portal_set_status("Android is paused in the background for fast reopening")
+                        self._on_window_closed()
                     else:
                         self._release_background()
                     return False
 
                 GLib.idle_add(_after)
 
+        since = time.time()
         threading.Thread(target=_runner, daemon=True).start()
+        self._watch_bridge()
+        if setup_win is not None:
+            self._close_when_window_starts(setup_win, since)
+
+    def _watch_bridge(self) -> None:
+        """While `kindle` runs: when Kindle's window closes only to reopen, `kindle` writes
+        STATE_DIR/bridge (a title, then a line) and removes it as the next window starts. Show a
+        card meanwhile, so the window never just vanishes, as if Kindle had crashed."""
+        from gi.repository import GLib
+
+        if self._bridge_tick:
+            return
+        path = os.path.join(_state_dir(), "bridge")
+        started = time.monotonic()
+
+        def _tick() -> bool:
+            running = self._window_open()
+            text = None
+            if running:
+                try:
+                    with open(path, encoding="utf-8") as f:
+                        text = f.read().strip()
+                except OSError:
+                    pass
+            if text and text != self._bridge_dismissed:
+                self._show_bridge(text)
+            else:
+                self._hide_bridge()
+                if not text:
+                    self._bridge_dismissed = ""
+            if not running and time.monotonic() - started > 3:
+                self._bridge_tick = 0
+                return False
+            return True
+
+        self._bridge_tick = GLib.timeout_add(120, _tick)
+
+    def _show_bridge(self, text: str) -> None:
+        if self._bridge_win is None:
+
+            def _closed() -> None:  # you closed the card: Kindle's next window still comes
+                self._bridge_dismissed = self._bridge_text
+                self._bridge_win = None
+
+            self._bridge_win, self._bridge_set_text = _build_bridge_window(_closed)
+            self._bridge_text = ""
+            self._bridge_win.present()
+        if text != self._bridge_text:
+            title, _, body = text.partition("\n")
+            self._bridge_set_text(title.strip(), body.strip())
+            self._bridge_text = text
+
+    def _hide_bridge(self) -> None:
+        win, self._bridge_win = self._bridge_win, None
+        self._bridge_text = ""
+        if win is not None:
+            win.destroy()
+
+    def _close_when_window_starts(self, setup_win, since: float) -> None:
+        """Close the setup window once Kindle's is about to appear: when scrcpy starts (`kindle`
+        empties window.log and scrcpy writes to it), which is a second or so before its window
+        maps, so on a tiling desktop Kindle's window gets the setup window's place (the size the
+        sign-in screen was made for). Or when `kindle` has ended without a window, or at the
+        latest after 3 minutes."""
+        from gi.repository import GLib
+
+        log = os.path.join(_state_dir(), "window.log")
+        started = time.monotonic()
+
+        def _check() -> bool:
+            if self._setup_win is not setup_win:
+                return False  # already closed
+            waited = time.monotonic() - started
+            try:
+                st = os.stat(log)
+                ready = st.st_size > 0 and st.st_mtime >= since
+            except OSError:
+                ready = False
+            if ready or waited > 180 or (waited > 3 and not self._window_open()):
+                setup_win.close()
+                return False
+            return True
+
+        GLib.timeout_add(200, _check)
 
     def _run_cli_passthrough(self, cmdline, args: list[str]) -> None:
         from gi.repository import GLib
@@ -1045,7 +1700,7 @@ class KindleFlatpakApp:
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _stop_async(self, cmdline, quit_after: bool = False) -> None:
+    def _stop_async(self, cmdline, quit_after: bool = False, allow_reopen: bool = False) -> None:
         from gi.repository import GLib
 
         self.app.hold()
@@ -1065,6 +1720,7 @@ class KindleFlatpakApp:
             try:
                 res = subprocess.run(
                     [KINDLE_BIN, "--stop"],
+                    env=self._kindle_env(),
                     capture_output=True,
                     text=True,
                     timeout=50,
@@ -1086,7 +1742,13 @@ class KindleFlatpakApp:
                 self._release_background()
                 self.app.release()
                 if quit_after:
-                    self.app.quit()
+                    reopen = self._reopen_after_stop if allow_reopen else None
+                    self._reopen_after_stop = None
+                    self._stopping = False
+                    if reopen is not None:
+                        self.launch_kindle(sign_in=reopen)
+                    else:
+                        self.app.quit()
                 return False
 
             GLib.idle_add(_done)

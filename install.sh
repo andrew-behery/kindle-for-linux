@@ -147,13 +147,40 @@ if ((check_only)); then
   exit 0
 fi
 
-# Download to a file unless it's already there, and check its SHA-256 either way.
-fetch_verified() { # url sha256 file
-  local url=$1 sum=$2 file=$3
+# Download to a file unless it's already there, and check its SHA-256 either way. Says what it's
+# downloading first, and when it's checking: the setup window shows each line as what's
+# happening now (and curl's percentages as its progress bar).
+fetch_verified() { # url sha256 file what
+  local url=$1 sum=$2 file=$3 what=$4
   if [[ -f $file ]] && echo "$sum  $file" | sha256sum -c --quiet - 2>/dev/null; then return 0; fi
+  note "Downloading $what…"
   curl -fL --retry 3 --progress-bar "$url" -o "$file.part"
+  note "Checking the download…"
   echo "$sum  $file.part" | sha256sum -c --quiet - || die "$(basename "$file") didn't match its checksum. Try again later."
   mv "$file.part" "$file"
+}
+
+# unzip, with how far along it is (bytes written of the archive's uncompressed size) as the same
+# kind of percentage line curl draws: unpacking Android takes as long as a fast download, and
+# without it the setup window would sit at the download's 100%.
+unzip_progress() { # zip dir what
+  local zip=$1 dir=$2 what=$3 total base now pid rc=0
+  note "Unpacking $what…"
+  total=$(unzip -Zt "$zip" 2>/dev/null | awk '{ print $3 }')
+  base=$(du -sb "$dir" 2>/dev/null | cut -f1)
+  unzip -q "$zip" -d "$dir" &
+  pid=$!
+  if [[ $total =~ ^[0-9]+$ && $base =~ ^[0-9]+$ ]] && ((total > 0)); then
+    while kill -0 "$pid" 2>/dev/null; do
+      now=$(du -sb "$dir" 2>/dev/null | cut -f1)
+      [[ $now =~ ^[0-9]+$ ]] &&
+        awk -v n="$((now - base))" -v t="$total" 'BEGIN { p = n * 100 / t; if (p > 99.9) p = 99.9; if (p < 0) p = 0; printf "\r%5.1f%%", p }'
+      sleep 0.5
+    done
+  fi
+  wait "$pid" || rc=$?
+  ((rc != 0)) || printf '\r100.0%%\n'
+  return "$rc"
 }
 
 # --- Kindle's window (scrcpy) ------------------------------------------------------------------
@@ -170,9 +197,9 @@ mkdir -p "$CACHE_DIR" "$EMU_SDK/platforms" "$EMU_SDK/platform-tools"
 if [[ $(cat "$EMU_SDK/emulator/kindle-for-linux.version" 2>/dev/null) == "$EMU_VERSION" ]]; then
   note "Emulator $EMU_VERSION is already installed."
 else
-  fetch_verified "$EMU_URL" "$EMU_SHA256" "$CACHE_DIR/$EMU_ZIP"
+  fetch_verified "$EMU_URL" "$EMU_SHA256" "$CACHE_DIR/$EMU_ZIP" "the Android emulator (1 of 2, 350 MB)"
   rm -rf "$EMU_SDK/emulator"
-  unzip -q "$CACHE_DIR/$EMU_ZIP" -d "$EMU_SDK"
+  unzip_progress "$CACHE_DIR/$EMU_ZIP" "$EMU_SDK" "the Android emulator" || die "Couldn't unpack the Android emulator."
   echo "$EMU_VERSION" >"$EMU_SDK/emulator/kindle-for-linux.version"
   rm -f "$CACHE_DIR/$EMU_ZIP"
 fi
@@ -180,10 +207,11 @@ emu_prune
 if [[ $(cat "$EMU_SDK/$EMU_IMAGE_DIR/kindle-for-linux.version" 2>/dev/null) == "$EMU_IMAGE_VERSION" ]]; then
   note "Android 15 ($EMU_IMAGE_VERSION) is already installed."
 else
-  fetch_verified "$EMU_IMAGE_URL" "$EMU_IMAGE_SHA256" "$CACHE_DIR/$EMU_IMAGE_ZIP"
+  fetch_verified "$EMU_IMAGE_URL" "$EMU_IMAGE_SHA256" "$CACHE_DIR/$EMU_IMAGE_ZIP" "Android 15 (2 of 2, 1.7 GB)"
   rm -rf "${EMU_SDK:?}/${EMU_IMAGE_DIR:?}"
   mkdir -p "$(dirname "$EMU_SDK/$EMU_IMAGE_DIR")"
-  unzip -q "$CACHE_DIR/$EMU_IMAGE_ZIP" -d "$(dirname "$EMU_SDK/$EMU_IMAGE_DIR")"
+  unzip_progress "$CACHE_DIR/$EMU_IMAGE_ZIP" "$(dirname "$EMU_SDK/$EMU_IMAGE_DIR")" "Android 15" ||
+    die "Couldn't unpack Android 15. Is there about 6 GB free in your home folder?"
   echo "$EMU_IMAGE_VERSION" >"$EMU_SDK/$EMU_IMAGE_DIR/kindle-for-linux.version"
   rm -f "$CACHE_DIR/$EMU_IMAGE_ZIP"
 fi
