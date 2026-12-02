@@ -566,6 +566,45 @@ android_wake() { # [$1 = already-known state]
   local cur=${1:-$(android_state)}
   [[ $cur != FROZEN ]] || emu_console avd start >/dev/null
 }
+# Bring up eth0 (QEMU's slirp NIC, 10.0.2.15) when Android's simulated cellular stack didn't:
+# on a fresh AVD's first boot, CarrierConfigLoader can race with System unlocked and leave
+# defaultDataSubId=-1 and eth0 DOWN for the whole boot, blocking the forwarded TCP adb link
+# (127.0.0.1:5596) and forcing a fallback to the emulator's virtio-vsock adb link, which drops
+# under scrcpy load. Uses a dedicated policy-routing table (200) scoped only to replies from
+# 10.0.2.15 to QEMU's slirp gateway (10.0.2.2), leaving wlan0 and netd's tables untouched.
+# Preserves adbd's current uid (root vs shell).
+_ensure_emu_eth0() {
+  local was_root=0 wait_dl uid=""
+  if [[ $(ADB_TIMEOUT=5 kfl_adb -s "$EMU_SERIAL" shell id -u 2>/dev/null | tr -d '\r') == 0 ]]; then
+    was_root=1
+  else
+    [[ $(ADB_TIMEOUT=5 kfl_adb -s "$EMU_SERIAL" shell getprop ro.debuggable 2>/dev/null | tr -d '\r') == 1 ]] || return 1
+    kfl_adb -s "$EMU_SERIAL" root >/dev/null 2>&1 || return 1
+    sleep "${EMU_ROOT_SETTLE:-0.5}"
+    wait_dl=$((SECONDS + 8))
+    until [[ $(ADB_TIMEOUT=5 kfl_adb -s "$EMU_SERIAL" shell id -u 2>/dev/null | tr -d '\r') == 0 ]]; do
+      ((SECONDS < wait_dl)) || return 1
+      sleep 0.2
+    done
+  fi
+  ADB_TIMEOUT=10 kfl_adb -s "$EMU_SERIAL" shell '
+    ip link set eth0 up
+    ip addr replace 10.0.2.15/24 dev eth0
+    ip route replace 10.0.2.2/32 dev eth0 table 200
+    ip rule del from 10.0.2.15/32 to 10.0.2.2/32 lookup 200 pref 9500 2>/dev/null || true
+    ip rule add from 10.0.2.15/32 to 10.0.2.2/32 lookup 200 pref 9500
+  ' >/dev/null 2>&1 || true
+  if ((!was_root)); then
+    kfl_adb -s "$EMU_SERIAL" unroot >/dev/null 2>&1 || true
+    sleep "${EMU_ROOT_SETTLE:-0.5}"
+    wait_dl=$((SECONDS + 8))
+    until uid=$(ADB_TIMEOUT=5 kfl_adb -s "$EMU_SERIAL" shell id -u 2>/dev/null | tr -d '\r') &&
+      [[ $uid =~ ^[1-9][0-9]*$ ]]; do
+      ((SECONDS < wait_dl)) || break
+      sleep 0.2
+    done
+  fi
+}
 # Connect our adb to Android and print its serial. $1 = seconds to keep trying (default 20).
 android_connect() {
   local deadline=$((SECONDS + ${1:-20})) st adb
@@ -583,16 +622,29 @@ android_connect() {
   done
   if emu_console redir list | grep -qE "(^|[[:space:]])tcp:${EMU_ADB_TCP_PORT}[[:space:]]" ||
     [[ $(emu_console redir add "tcp:$EMU_ADB_TCP_PORT:5555") == *OK* ]]; then
-    # Right after a boot, Android's network (where the forwarded port leads) comes up a moment
-    # after boot_completed, and until then `adb connect` hangs for its whole timeout. So wait for
-    # eth0's address first (over the emulator's own link), which takes a second or two.
-    local net_deadline=$((SECONDS + 8))
-    until ADB_TIMEOUT=3 kfl_adb -s "$EMU_SERIAL" shell ip -4 addr show eth0 2>/dev/null | grep -q 'inet '; do
+    _try_adb_tcp() {
+      HOME=$ADB_HOME timeout 3 "$adb" connect "$EMU_ADB_TCP" >/dev/null 2>&1 9>&- || true
+      [[ $(HOME=$ADB_HOME timeout 5 "$adb" -s "$EMU_ADB_TCP" get-state 2>/dev/null 9>&- || true) == device ]]
+    }
+    _eth0_ready() {
+      [[ $1 == *"inet "* && ($1 == *",UP,"* || $1 == *"<UP,"* || $1 == *",UP>"*) ]]
+    }
+    # Right after a boot, Android's simulated cellular stack (which owns eth0) comes up a moment
+    # after boot_completed, and until then `adb connect` hangs for its whole timeout. Wait briefly
+    # for eth0 to come up; if it didn't (e.g. first-boot CarrierConfigLoader race), bring eth0 up
+    # directly so scrcpy always gets the stable TCP link instead of the flaky vsock transport.
+    local net_deadline=$((SECONDS + ${EMU_ETH0_WAIT:-8})) eth_out=""
+    until eth_out=$(ADB_TIMEOUT=3 kfl_adb -s "$EMU_SERIAL" shell ip -4 addr show eth0 2>/dev/null) &&
+      _eth0_ready "$eth_out"; do
       ((SECONDS < net_deadline)) || break
       sleep 0.2
     done
-    HOME=$ADB_HOME timeout 3 "$adb" connect "$EMU_ADB_TCP" >/dev/null 2>&1 9>&- || true
-    if [[ $(HOME=$ADB_HOME timeout 5 "$adb" -s "$EMU_ADB_TCP" get-state 2>/dev/null 9>&- || true) == device ]]; then
+    if _eth0_ready "$eth_out" && _try_adb_tcp; then
+      echo "$EMU_ADB_TCP"
+      return 0
+    fi
+    kfl_adb disconnect "$EMU_ADB_TCP" >/dev/null 2>&1 || true
+    if _ensure_emu_eth0 && _try_adb_tcp; then
       echo "$EMU_ADB_TCP"
       return 0
     fi

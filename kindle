@@ -178,9 +178,10 @@ restore_main_screen() { # [$1 = keep-density]
   # Drop root from sign-in mode so normal mode runs scrcpy's server as shell (uid 2000),
   # preserving Android clipboard sync.
   if [[ $(kfl_adb -s "$serial" shell id -u 2>/dev/null | tr -d '\r') == 0 ]]; then
+    local new_s=""
     kfl_adb -s "$serial" unroot >/dev/null 2>&1 || true
     sleep 1
-    serial=$(android_connect 15) || true
+    new_s=$(android_connect 15) && serial=$new_s || true
   fi
   if [[ ${1:-} != keep-density ]]; then
     kfl_adb -s "$serial" shell wm density reset >/dev/null 2>&1 || true
@@ -424,7 +425,7 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
     use_patched_server=1
   fi
 
-  local server=() extra=() adb_env=() screen reopen started drops=0 rdriver sw_retried=0 sign_ins=0 log_off=0
+  local server=() extra=() adb_env=() screen reopen started drops=0 rdriver sw_retried=0 sign_ins=0 log_off=0 win_log=""
   : >"$log" # this window's log; a reconnect (below) adds to it
   while :; do
     server=() extra=() adb_env=(HOME="$ADB_HOME" ADB="$abin")
@@ -595,8 +596,11 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
     fi
     # scrcpy exits with 2 when its link to Android drops (or if an unpatched distro server hits
     # Android 15 Codec2's dequeue-cancelled race during an initial tiling resize). Reopen cleanly.
+    win_log=$(tail -c +$((log_off + 1)) "$log" 2>/dev/null || true)
     if [[ $mode == normal ]] && ((drops < 3)) &&
-      { { ((rc == 2 && SECONDS - started >= 5)); } || grep -q "Pending dequeue output buffer request cancelled" "$log" 2>/dev/null; } &&
+      { ((rc == 2 && SECONDS - started >= 5)) ||
+        { ((rc == 2)) && [[ $win_log == *"INFO: Texture:"* && $win_log == *"WARN: Device disconnected"* ]]; } ||
+        [[ $win_log == *"Pending dequeue output buffer request cancelled"* ]]; } &&
       serial=$(android_connect 15); then
       drops=$((drops + 1))
       printf '\n[kindle] Lost the connection to Android; reopening the window (%d).\n\n' "$drops" >>"$log"

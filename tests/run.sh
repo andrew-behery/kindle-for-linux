@@ -237,6 +237,124 @@ assert_eq "kindle_signed_in returns 1 when signed out" "1" \
 assert_eq "kindle_signed_in returns 2 when account store is unknown" "2" \
   "$(KFL_SCRCPY_DIR="$NET_STUB" MOCK_SIGNED_OUT="" bash -c "source '$ROOT/lib.sh'; rc=0; kindle_signed_in emu || rc=\$?; echo \$rc")"
 
+# android_connect & _ensure_emu_eth0 (stub adb)
+CON_STUB=$TMP/con-stub
+mkdir -p "$CON_STUB"
+cat >"$CON_STUB/adb" <<'EOF'
+#!/usr/bin/env bash
+state_dir=${MOCK_CON_DIR:?}
+log=$state_dir/log
+if [[ $1 == start-server ]]; then
+  exit 0
+elif [[ $1 == connect ]]; then
+  printf 'connect %s\n' "$2" >>"$log"
+  if [[ -f $state_dir/eth0_up ]]; then
+    : >"$state_dir/tcp_up"
+    printf 'connected to %s\n' "$2"
+  else
+    printf 'failed to connect to %s\n' "$2"
+  fi
+  exit 0
+elif [[ $1 == disconnect ]]; then
+  rm -f "$state_dir/tcp_up"
+  exit 0
+elif [[ $1 == -s ]]; then
+  ser=$2
+  shift 2
+  case $1 in
+    get-state)
+      if [[ $ser == 127.0.0.1:* ]]; then
+        [[ -f $state_dir/tcp_up ]] && printf 'device\n' || printf 'offline\n'
+      else
+        printf 'device\n'
+      fi
+      ;;
+    emu)
+      if [[ $2 == redir && $3 == list ]]; then
+        printf 'ipv4 tcp:5596 => 5555\nOK\n'
+      elif [[ $2 == redir && $3 == add ]]; then
+        printf 'OK\n'
+      fi
+      ;;
+    root)
+      printf 'root\n' >>"$log"
+      printf '0\n' >"$state_dir/uid"
+      ;;
+    unroot)
+      printf 'unroot\n' >>"$log"
+      printf '2000\n' >"$state_dir/uid"
+      ;;
+    shell)
+      shift
+      cmd="$*"
+      if [[ $cmd == "id -u" ]]; then
+        cat "$state_dir/uid"
+      elif [[ $cmd == "getprop ro.debuggable" ]]; then
+        printf '%s\n' "${MOCK_DEBUGGABLE:-1}"
+      elif [[ $cmd == "ip -4 addr show eth0" ]]; then
+        if [[ -f $state_dir/eth0_up ]]; then
+          printf '15: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 state UP\n    inet 10.0.2.15/24 scope global eth0\n'
+        elif [[ -f $state_dir/eth0_stale_down ]]; then
+          printf '15: eth0: <BROADCAST,MULTICAST> mtu 1500 state DOWN\n    inet 10.0.2.15/24 scope global eth0\n'
+        fi
+      elif [[ $cmd == *"ip link set eth0 up"* ]]; then
+        printf 'eth0_setup uid=%s\n' "$(cat "$state_dir/uid")" >>"$log"
+        : >"$state_dir/eth0_up"
+      fi
+      ;;
+  esac
+fi
+EOF
+chmod +x "$CON_STUB/adb"
+
+# 1. Fast path: eth0 already UP -> connects to TCP without touching root
+cdir=$TMP/con-fast
+mkdir -p "$cdir"
+printf '2000\n' >"$cdir/uid"
+: >"$cdir/eth0_up"
+ser=$(KFL_SCRCPY_DIR="$CON_STUB" MOCK_CON_DIR="$cdir" EMU_ETH0_WAIT=0 EMU_ROOT_SETTLE=0 \
+  bash -c "source '$ROOT/lib.sh'; android_connect 5")
+assert_eq "android_connect uses TCP when eth0 is already UP" "127.0.0.1:5596" "$ser"
+assert_not_contains "android_connect fast path does not call root" "root" "$(<"$cdir/log")"
+
+# 2. Recovery (shell uid 2000): eth0 DOWN -> roots, brings up eth0, unroots back to 2000, connects TCP
+cdir=$TMP/con-recover-shell
+mkdir -p "$cdir"
+printf '2000\n' >"$cdir/uid"
+ser=$(KFL_SCRCPY_DIR="$CON_STUB" MOCK_CON_DIR="$cdir" EMU_ETH0_WAIT=0 EMU_ROOT_SETTLE=0 \
+  bash -c "source '$ROOT/lib.sh'; android_connect 5")
+assert_eq "android_connect recovers eth0 when DOWN and returns TCP" "127.0.0.1:5596" "$ser"
+assert_eq "android_connect restores non-root uid after eth0 recovery" "2000" "$(<"$cdir/uid")"
+assert_contains "android_connect ran eth0 setup as root" "eth0_setup uid=0" "$(<"$cdir/log")"
+assert_contains "android_connect unrooted after eth0 setup" "unroot" "$(<"$cdir/log")"
+
+# 3. Recovery (stale IP on DOWN link): also brings eth0 UP
+cdir=$TMP/con-stale-down
+mkdir -p "$cdir"
+printf '2000\n' >"$cdir/uid"
+: >"$cdir/eth0_stale_down"
+ser=$(KFL_SCRCPY_DIR="$CON_STUB" MOCK_CON_DIR="$cdir" EMU_ETH0_WAIT=0 EMU_ROOT_SETTLE=0 \
+  bash -c "source '$ROOT/lib.sh'; android_connect 5")
+assert_eq "android_connect recovers eth0 when link is DOWN with stale IP" "127.0.0.1:5596" "$ser"
+
+# 4. Recovery (already root uid 0, e.g. sign-in mode): preserves root (never calls unroot)
+cdir=$TMP/con-recover-root
+mkdir -p "$cdir"
+printf '0\n' >"$cdir/uid"
+ser=$(KFL_SCRCPY_DIR="$CON_STUB" MOCK_CON_DIR="$cdir" EMU_ETH0_WAIT=0 EMU_ROOT_SETTLE=0 \
+  bash -c "source '$ROOT/lib.sh'; android_connect 5")
+assert_eq "android_connect recovers eth0 while already root" "127.0.0.1:5596" "$ser"
+assert_eq "android_connect preserves root uid when called as root" "0" "$(<"$cdir/uid")"
+assert_not_contains "android_connect does not unroot when already root" "unroot" "$(<"$cdir/log")"
+
+# 5. Fallback when ro.debuggable=0 and eth0 is DOWN -> emulator-5594
+cdir=$TMP/con-fallback
+mkdir -p "$cdir"
+printf '2000\n' >"$cdir/uid"
+ser=$(KFL_SCRCPY_DIR="$CON_STUB" MOCK_CON_DIR="$cdir" MOCK_DEBUGGABLE=0 EMU_ETH0_WAIT=0 EMU_ROOT_SETTLE=0 \
+  bash -c "source '$ROOT/lib.sh'; android_connect 5")
+assert_eq "android_connect falls back to vsock serial when eth0 cannot be recovered" "emulator-5594" "$ser"
+
 # --- Python helpers (apkcert.py & getkindle.py) ------------------------------------------------
 
 printf '==> apkcert.py & getkindle.py\n'
