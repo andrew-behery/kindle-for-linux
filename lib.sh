@@ -214,6 +214,19 @@ sign_in_size() {
   echo "${w}x$(((h + 1) / 2 * 2))"
 }
 
+# Display 0's size in pixels at density $1: 600x800 dp (Android's `large` tablet bucket, strictly
+# below `xlarge`). Kindle computes its cover cache sizes once per process from Display 0's
+# Application resources: a tiny screen (200x200) puts it in Android's `small` phone bucket
+# (100x150 dp grid covers and a crash-looping Pixel Launcher), while `large` gives tablet covers
+# (168x252 dp small, 600x600 dp medium, 720x720 dp large) at every display scale without triggering
+# `xlarge`'s bigger reader/UI fonts (20sp vs 18sp). 600x800 dp stays `large` even after Android
+# subtracts system bar insets in either orientation.
+display0_size_for_density() {
+  local d=${1:-160}
+  [[ $d =~ ^[0-9]+$ && $d -gt 0 ]] || d=160
+  echo "$((600 * d / 160))x$((800 * d / 160))"
+}
+
 # Kindle's screen density at display scale $1: Android's standard 160 × the scale, so one Android
 # dp is one desktop (logical) pixel. Kindle's window is always in the screen's real pixels: the
 # Flatpak's scrcpy is built with scrcpy's own fix for that (scrcpy-physical-pixels.patch), so
@@ -398,9 +411,9 @@ emu_gpu() {
 }
 
 # Switch off Google and AOSP background apps Kindle never uses: saves ~600 MB of guest RSS and
-# prevents broadcast wakeups when Android unfreezes. And no "keeps stopping" dialogs: Android's
-# own screen is never shown (Pixel Launcher crashes on its tiny size), and such a dialog would
-# cover Kindle where sign-in finds Amazon's button. Safe to run repeatedly (guarded by state).
+# prevents broadcast wakeups when Android unfreezes. Also suppress "keeps stopping" dialogs so a
+# background system crash can never cover Kindle where sign-in looks for Amazon's button. Safe to
+# run repeatedly (guarded by state).
 ensure_emulator_trimmed() { # $1 = serial
   [[ $(state_get android_trimmed) != 3 ]] || return 0
   # shellcheck disable=SC2016
@@ -556,12 +569,11 @@ emu_start() { # $1 = seconds to wait for the boot; EMU_WINDOW=1 shows the emulat
     printf '\n[kindle] The GPU was requested, but Android is drawing on the CPU: %s\n\n' \
       "$(emu_renderer "$log")" >>"$log"
   fi
-  # Android's own screen is never shown (Kindle has its own): keep it tiny, so whatever is drawn
-  # there costs next to nothing. Sign-in shows it at full size.
+  # Keep Android's own screen at its native size when signing in in the emulator window; in normal
+  # mode `kindle` sets it to 600x800 dp for the active density before starting Kindle (shrinking it
+  # to 160x100 forced Kindle into Android's `small` phone cover bucket and crashed Pixel Launcher).
   if [[ ${EMU_WINDOW:-} == 1 ]]; then
     kfl_adb -s "$EMU_SERIAL" shell wm size reset >/dev/null 2>&1 || true
-  else
-    kfl_adb -s "$EMU_SERIAL" shell wm size 160x100 >/dev/null 2>&1 || true
   fi
   # Wait for Android's post-boot FallbackHome -> Launcher transition (Transition #1) to finish
   # before opening a virtual display: on SwiftShader it runs ~2-3 s after sys.boot_completed=1,
@@ -757,4 +769,142 @@ kindle_signed_in() { # $1 = serial (root)
   " 2>/dev/null | tr -d '\r' | tail -n1 || true)
   [[ $out =~ ^[0-9]+$ ]] || return 2
   ((out > 0)) && return 0 || return 1
+}
+
+# Raise Kindle's cached cover-size floor in UserSettings.xml (336x504 small, 600x600 medium,
+# 720x720 large — matching a stock 320 dpi tablet) and optionally clear cached small/medium covers
+# so Kindle re-fetches them sharply. Requires root (`adb root`) with Kindle stopped (`am force-stop`)
+# so SharedPreferences doesn't overwrite UserSettings.xml on flush. Safe no-op if a future Kindle
+# build changes its XML or database layout.
+# Why:
+#   - At 1x scale (160 dpi), even `large` small covers (168x252) are softer than fullscreen Library
+#     grid cells (~200x300), and Kindle 8.160.1.0's DefaultCoverProvider mutates the shared
+#     ImageSizes Dimension in-place by ~0.5-1 px per undownloaded personal document in a session
+#     (140+ personal docs ratchet 100x150 all the way down to 16x24 blobs). Starting at 336x504
+#     keeps fullscreen crisp and gives >200 px of headroom.
+#   - Upgrading installs from earlier versions have already-cached 100x150 (or 16x24) covers that
+#     Kindle never invalidates on its own; clearing coverssmall/coversmedium + their rows in
+#     covers.db forces a clean re-fetch without touching books, reading progress, or sign-in.
+# $1 = serial (root), [$2 = clear_cache (1/0, default 0)]
+ensure_kindle_cover_sizes() {
+  local s=$1 clear=${2:-0} root=${3:-/data/data}
+  ADB_TIMEOUT=15 kfl_adb -s "$s" shell sh -s "$KINDLE_PKG" "$clear" "$root" >/dev/null 2>&1 <<'SH'
+pkg=$1
+clear=$2
+root=$3
+if [ "$root" = /data/data ] && [ "$(id -u)" != 0 ]; then
+  exit 1
+fi
+app=$root/$pkg
+[ -d "$app" ] || exit 1
+prefs=$app/shared_prefs
+xml=$prefs/UserSettings.xml
+ug=""
+ctx=""
+if [ "$(id -u)" = 0 ]; then
+  ug=$(stat -c '%u:%g' "$app" 2>/dev/null) || exit 1
+  ctx=$(ls -Zd "$app" 2>/dev/null | awk '{print $1}')
+fi
+if [ ! -d "$prefs" ]; then
+  mkdir -p "$prefs" || exit 1
+  if [ -n "$ug" ]; then
+    chown "$ug" "$prefs" || exit 1
+    chmod 771 "$prefs" || exit 1
+    [ -z "$ctx" ] || chcon "$ctx" "$prefs" 2>/dev/null || true
+  fi
+fi
+if [ -f "$xml" ]; then
+  tmp=$xml.kfltmp
+  if awk '
+    BEGIN {
+      req["COVER_IMAGE_WIDTH_SMALL"] = 336
+      req["COVER_IMAGE_HEIGHT_SMALL"] = 504
+      req["COVER_IMAGE_WIDTH_MEDIUM"] = 600
+      req["COVER_IMAGE_HEIGHT_MEDIUM"] = 600
+      req["COVER_IMAGE_WIDTH_LARGE"] = 720
+      req["COVER_IMAGE_HEIGHT_LARGE"] = 720
+      order[1] = "COVER_IMAGE_WIDTH_SMALL"
+      order[2] = "COVER_IMAGE_HEIGHT_SMALL"
+      order[3] = "COVER_IMAGE_WIDTH_MEDIUM"
+      order[4] = "COVER_IMAGE_HEIGHT_MEDIUM"
+      order[5] = "COVER_IMAGE_WIDTH_LARGE"
+      order[6] = "COVER_IMAGE_HEIGHT_LARGE"
+      wrote_end = 0
+    }
+    /<map[[:space:]]*\/>/ {
+      print "<map>"
+      for (i = 1; i <= 6; i++) {
+        k = order[i]
+        printf "    <int name=\"%s\" value=\"%d\" />\n", k, req[k]
+      }
+      print "</map>"
+      wrote_end = 1
+      next
+    }
+    /<\/map>/ {
+      for (i = 1; i <= 6; i++) {
+        k = order[i]
+        if (!seen[k]) {
+          printf "    <int name=\"%s\" value=\"%d\" />\n", k, req[k]
+        }
+      }
+      print
+      wrote_end = 1
+      next
+    }
+    {
+      for (i = 1; i <= 6; i++) {
+        k = order[i]
+        pat = "name=\"" k "\""
+        if (index($0, pat) && index($0, "<int ")) {
+          seen[k] = 1
+          line = $0
+          if (match(line, /value="[0-9]+"/)) {
+            cur = substr(line, RSTART + 7, RLENGTH - 8) + 0
+            if (cur < req[k]) {
+              $0 = substr(line, 1, RSTART - 1) "value=\"" req[k] "\"" substr(line, RSTART + RLENGTH)
+            }
+          }
+          break
+        }
+      }
+      print
+    }
+    END { if (!wrote_end) exit 2 }
+  ' "$xml" >"$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+    cat "$tmp" >"$xml"
+  fi
+  rm -f "$tmp"
+else
+  cat >"$xml" <<'XML'
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <int name="COVER_IMAGE_WIDTH_SMALL" value="336" />
+    <int name="COVER_IMAGE_HEIGHT_SMALL" value="504" />
+    <int name="COVER_IMAGE_WIDTH_MEDIUM" value="600" />
+    <int name="COVER_IMAGE_HEIGHT_MEDIUM" value="600" />
+    <int name="COVER_IMAGE_WIDTH_LARGE" value="720" />
+    <int name="COVER_IMAGE_HEIGHT_LARGE" value="720" />
+</map>
+XML
+  if [ -n "$ug" ]; then
+    chown "$ug" "$xml" 2>/dev/null || true
+    chmod 660 "$xml" 2>/dev/null || true
+    [ -z "$ctx" ] || chcon "$ctx" "$xml" 2>/dev/null || true
+  fi
+fi
+if [ "$clear" = 1 ]; then
+  for d in "$app/files/coverssmall" "$app/files/coversmedium"; do
+    [ -d "$d" ] && find "$d" -mindepth 1 -maxdepth 1 -type f -delete >/dev/null 2>&1 || true
+  done
+  db=$app/databases/covers.db
+  if [ -f "$db" ]; then
+    sqlite3 "$db" "DELETE FROM Covers WHERE COVER_SIZE IN ('small', 'medium');" >/dev/null 2>&1 || true
+    if [ -n "$ug" ]; then
+      chown "$ug" "$db"* 2>/dev/null || true
+      [ -z "$ctx" ] || chcon "$ctx" "$db"* 2>/dev/null || true
+    fi
+  fi
+fi
+SH
 }

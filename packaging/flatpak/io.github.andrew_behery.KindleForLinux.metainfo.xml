@@ -30,6 +30,15 @@
   </categories>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.0.1" date="2026-12-09">
+      <description>
+        <p>Sharp book covers in the Library grid.</p>
+        <ul>
+          <li>Kept Android's hidden Display 0 at 600x800 dp (tablet large bucket) instead of 160x100, so Kindle stops caching tiny phone-sized covers and Pixel Launcher stops crashing in the background.</li>
+          <li>Seeded a 320 dpi tablet cover-size floor (336x504) and added a one-time cover cache rebuild for existing installs, preventing Amazon's personal-document cover bug from degrading covers to 16x24 blobs.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-02">
       <description>
         <p>First stable release of Kindle for Linux, verified across Arch, Fedora (SELinux Enforcing), Ubuntu, and Linux Mint.</p>

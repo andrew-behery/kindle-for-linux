@@ -2,6 +2,14 @@
 
 All notable changes to Kindle for Linux are documented here.
 
+## [v1.0.1] - 2026-12-09
+
+### Fixed
+- **Blurry book covers in the Library grid.** Android's hidden Display 0 was shrunk to `160x100` (`200×200`, Android's `small` phone bucket), causing Kindle to cache `100×150` phone-sized grid covers instead of tablet covers and making Pixel Launcher crash-loop. Display 0 is now kept at `600×800 dp` scaled to the active display density (Android's `large` bucket, strictly below `xlarge` so reader and UI font sizes stay unchanged).
+- **Severely degraded (`16×24`) book covers with large Send to Kindle libraries.** Amazon's Kindle `8.160.1.0` default cover generator mutates its shared in-memory cover dimensions in-place by ~0.5–1 px per undownloaded personal document in a session, ratcheting `100×150` covers all the way down to `16×24` blobs during sync. Kindle for Linux now seeds a standard 320 dpi tablet cover floor (`336×504` small, `600×600` medium, `720×720` large) in `UserSettings.xml` and runs a one-time cache cleanup for existing installs so previously blurred covers re-fetch at full sharpness without touching downloaded books, reading progress, or sign-in.
+
+**Full Changelog**: https://github.com/andrew-behery/kindle-for-linux/compare/v1.0.0...v1.0.1
+
 ## [v1.0.0] - 2026-12-02
 
 First stable release of Kindle for Linux, verified across Arch/Hyprland (Omarchy), Fedora (GNOME and KDE Plasma with SELinux Enforcing), Ubuntu LTS (GNOME), and Linux Mint (Cinnamon X11) on Intel, AMD, NVIDIA, and VM environments.

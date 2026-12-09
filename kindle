@@ -104,6 +104,30 @@ android_root() { # $1 = serial
   echo "$s"
 }
 
+# Drop root inside Android (adb unroot) and print the reconnected non-root serial.
+android_unroot() { # $1 = serial
+  local s=$1 uid="" dl
+  uid=$(ADB_TIMEOUT=5 kfl_adb -s "$s" shell id -u 2>/dev/null | tr -d '\r' || true)
+  if [[ $uid != 0 ]]; then
+    echo "$s"
+    return 0
+  fi
+  kfl_adb -s "$s" unroot >/dev/null 2>&1 || true
+  sleep 1
+  s=$(android_connect 15) || s=$1
+  dl=$((SECONDS + 8))
+  while ((SECONDS < dl)); do
+    uid=$(ADB_TIMEOUT=5 kfl_adb -s "$s" shell id -u 2>/dev/null | tr -d '\r' || true)
+    if [[ $uid =~ ^[1-9][0-9]*$ ]]; then
+      echo "$s"
+      return 0
+    fi
+    sleep 0.25
+    s=$(android_connect 10) || s=$1
+  done
+  echo "$s"
+}
+
 # Get Kindle to Amazon's sign-in page on Android's own (never shown) screen, where its controls
 # can be found by their text; Kindle's window then brings it over.
 #   0 = on Amazon's sign-in page
@@ -136,11 +160,13 @@ prepare_sign_in() { # $1 = density, [$2 = force (skip account-store check)]
     fi
   fi
   sign_in_size=$(sign_in_size "$1")
-  kfl_adb -s "$serial" shell "
-    am force-stop '$KINDLE_PKG' >/dev/null 2>&1 || true
-    wm size '$sign_in_size' >/dev/null 2>&1 || true
-  " >/dev/null 2>&1 || true
-  set_display0_density "$serial" "$1" 0
+  kfl_adb -s "$serial" shell am force-stop "$KINDLE_PKG" >/dev/null 2>&1 || true
+  if [[ $(state_get cover_quality) != 1 ]]; then
+    if ensure_kindle_cover_sizes "$serial" 1; then
+      state_set cover_quality 1
+    fi
+  fi
+  set_display0_metrics "$serial" "$1" 0 "$sign_in_size"
   kfl_adb -s "$serial" logcat -c >/dev/null 2>&1 || true # watch_sign_in reads what follows
   launch=$(kfl_adb -s "$serial" shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$KINDLE_PKG" | tr -d '\r' | tail -n1)
   kfl_adb -s "$serial" shell am start --display 0 -n "$launch" >/dev/null 2>&1 || true
@@ -152,47 +178,91 @@ prepare_sign_in() { # $1 = density, [$2 = force (skip account-store check)]
   esac
 }
 
-# Current, override, and physical density of Android's display 0.
-display0_density_info() { # $1 = serial
+# Current density and size of Android's display 0 (one adb round-trip).
+display0_metrics_info() { # $1 = serial -> "<cur_density> <cur_size>"
   local out=""
-  out=$(kfl_adb -s "$1" shell wm density 2>/dev/null | tr -d '\r' || true)
+  out=$(kfl_adb -s "$1" shell 'wm density; wm size' 2>/dev/null | tr -d '\r' || true)
   awk -F': ' '
-    /^Override/ { o = $2 + 0 }
-    /^Physical/ { p = $2 + 0 }
-    END { cur = (o ? o : p); printf "%d %d %d\n", cur, o, p }
+    /^Override density:/ { od = $2 + 0 }
+    /^Physical density:/ { pd = $2 + 0 }
+    /^Override size:/    { os = $2 }
+    /^Physical size:/    { ps = $2 }
+    END {
+      cur_d = (od ? od : pd)
+      cur_s = (os != "" ? os : ps)
+      printf "%d %s\n", cur_d, cur_s
+    }
   ' <<<"$out"
 }
 
-# Sync Android display 0's density before starting Kindle: Kindle converts its book font size table
-# into raw pixels once at app startup (Application.onCreate) from display 0's metrics, then passes
-# PIXEL sizes to the reader, ignoring the virtual display's DPI for book body text.
-set_display0_density() { # $1 = serial, $2 = density, [$3 = force-stop Kindle if changed (1/0)], [$4 = already-read cur density]
-  local cur=${4:-0}
-  if ((cur <= 0)); then
-    read -r cur _ _ <<<"$(display0_density_info "$1")"
+# Sync Android display 0's density and size before starting Kindle:
+# - Kindle converts its book font size table into raw pixels once at app startup
+#   (Application.onCreate) from display 0's density, ignoring the virtual display's DPI for book
+#   body text.
+# - Kindle also computes its cover cache sizes once per process from display 0's Application
+#   resources (StandaloneKindleObjectFactory.createImageSizes): keeping display 0 at 600x800 dp
+#   (Android's `large` bucket, strictly below `xlarge`) gives tablet covers (168x252 dp small,
+#   600x600 dp medium, 720x720 dp large) at every display scale without triggering `xlarge`'s
+#   larger reader/UI fonts (20sp vs 18sp) or making Pixel Launcher crash-loop.
+set_display0_metrics() { # $1 = serial, $2 = density, [$3 = force-stop Kindle if changed (1/0)], [$4 = target_size (default 600x800 dp)]
+  local target_d=$2 stop=${3:-0} target_s=${4:-} cur_d=0 cur_s="" changed=0
+  [[ -n $target_s ]] || target_s=$(display0_size_for_density "$target_d")
+  read -r cur_d cur_s <<<"$(display0_metrics_info "$1")"
+  if [[ ! $cur_d =~ ^[0-9]+$ || $cur_d -ne $target_d ]]; then
+    if kfl_adb -s "$1" shell wm density "$target_d" >/dev/null 2>&1; then
+      state_set display0_density "$target_d"
+      changed=1
+    fi
   fi
-  [[ $cur =~ ^[0-9]+$ && $cur -eq $2 ]] && return 0
-  if kfl_adb -s "$1" shell wm density "$2" >/dev/null 2>&1; then
-    state_set display0_density "$2"
+  if [[ $cur_s != "$target_s" ]]; then
+    if kfl_adb -s "$1" shell wm size "$target_s" >/dev/null 2>&1; then
+      state_set display0_size "$target_s"
+      changed=1
+    fi
   fi
-  [[ ${3:-0} != 1 ]] || kfl_adb -s "$1" shell am force-stop "$KINDLE_PKG" >/dev/null 2>&1 || true
+  if ((changed && stop)); then
+    kfl_adb -s "$1" shell am force-stop "$KINDLE_PKG" >/dev/null 2>&1 || true
+  fi
 }
 
 # Android's own screen back to how it's kept outside sign-in.
-restore_main_screen() { # [$1 = keep-density]
-  kfl_adb -s "$serial" shell wm size 160x100 >/dev/null 2>&1 || true
+restore_main_screen() { # [$1 = keep-density], [$2 = density (for 600x800 dp size)]
+  local target_size=""
+  if [[ ${1:-} == keep-density ]]; then
+    target_size=$(display0_size_for_density "${2:-160}")
+    kfl_adb -s "$serial" shell wm size "$target_size" >/dev/null 2>&1 || true
+    state_set display0_size "$target_size"
+  else
+    kfl_adb -s "$serial" shell wm size reset >/dev/null 2>&1 || true
+    state_set display0_size ""
+  fi
   # Drop root from sign-in mode so normal mode runs scrcpy's server as shell (uid 2000),
   # preserving Android clipboard sync.
-  if [[ $(kfl_adb -s "$serial" shell id -u 2>/dev/null | tr -d '\r') == 0 ]]; then
-    local new_s=""
-    kfl_adb -s "$serial" unroot >/dev/null 2>&1 || true
-    sleep 1
-    new_s=$(android_connect 15) && serial=$new_s || true
-  fi
+  serial=$(android_unroot "$serial")
   if [[ ${1:-} != keep-density ]]; then
     kfl_adb -s "$serial" shell wm density reset >/dev/null 2>&1 || true
     state_set display0_density ""
   fi
+}
+
+# One-time upgrade for existing installs: briefly root Android while Kindle is stopped, raise
+# Kindle's cover-size floor in UserSettings.xml (336x504 small), clear stale small/medium cover
+# caches so they regenerate sharply, and drop back to shell (uid 2000) for clipboard sync.
+# Uses & updates `serial`.
+ensure_kindle_cover_quality() {
+  [[ $(state_get cover_quality) != 1 ]] || return 0
+  if [[ $(ADB_TIMEOUT=5 kfl_adb -s "$serial" shell getprop ro.debuggable 2>/dev/null | tr -d '\r') != 1 ]]; then
+    state_set cover_quality 1
+    return 0
+  fi
+  local root_s=""
+  root_s=$(android_root "$serial") || return 0
+  serial=$root_s
+  kfl_adb -s "$serial" shell am force-stop "$KINDLE_PKG" >/dev/null 2>&1 || true
+  if ensure_kindle_cover_sizes "$serial" 1; then
+    state_set cover_quality 1
+  fi
+  serial=$(android_unroot "$serial")
 }
 
 # Focused app on Android display $1 ("null" when empty).
@@ -374,7 +444,7 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
   # (Kindle switches to its phone layout when the window is under 600 dp tall; a larger density
   # would push ordinary tiles there.) The emulator can't see the desktop, so the scale comes from
   # the Flatpak app (KINDLE_DISPLAY_SCALE). `--density` (saved) and KINDLE_DENSITY override it.
-  local cur_d=0 saved_density
+  local saved_density
   density=$(density_for_scale "$(display_scale || true)")
   saved_density=$(state_get density)
   [[ $saved_density =~ ^[0-9]+$ && $saved_density -gt 0 ]] && density=$saved_density
@@ -384,12 +454,11 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
     local prep=0
     notify "Opening Amazon's sign-in page…"
     prepare_sign_in "$density" || prep=$?
-    cur_d=0
     case $prep in
       0) mode=sign-in ;;
       1)
         state_set signed_in_emulator 1 # confirmed signed in from Kindle's account store
-        restore_main_screen keep-density
+        restore_main_screen keep-density "$density"
         [[ $1 != sign-in ]] || notify "You're already signed in to Amazon."
         ;;
       2)
@@ -400,11 +469,15 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
         return
         ;;
       3)
-        restore_main_screen keep-density
+        restore_main_screen keep-density "$density"
         android_sleep || true
         fail "No internet connection" "Connect to the internet, then open Kindle again to sign in to Amazon."
         ;;
     esac
+  fi
+
+  if [[ $mode == normal && $(state_get cover_quality) != 1 ]]; then
+    ensure_kindle_cover_quality
   fi
 
   follow_color_scheme "$serial" 9>&- &
@@ -459,8 +532,7 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
       extra=(--legacy-paste)
       notify "Sign in to Amazon" "Once you're signed in, this window reopens with your library."
     else
-      set_display0_density "$serial" "$density" 1 "$cur_d"
-      cur_d=$density
+      set_display0_metrics "$serial" "$density" 1
       if ((use_patched_server)); then
         # As non-root (uid 2000), scrcpy-server-secure behaves identically to the official server
         # (including full clipboard sync) while carrying our Android 14/15 Codec2 flex-display
@@ -562,7 +634,7 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
       fi
     fi
     if [[ $reopen == normal ]]; then
-      restore_main_screen keep-density
+      restore_main_screen keep-density "$density"
       mode=normal
       bridge "Signed in" "Opening your library…"
       continue
@@ -587,12 +659,11 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
       [[ -e $STATE_DIR/bridge ]] || bridge "Opening Amazon's sign-in page…" "Kindle needs you to sign in to Amazon."
       local prep=0
       prepare_sign_in "$density" force || prep=$?
-      cur_d=0
       if ((prep == 0)); then
         mode=sign-in
         continue
       elif ((prep == 3)); then
-        restore_main_screen keep-density
+        restore_main_screen keep-density "$density"
         fail "No internet connection" "Connect to the internet, then open Kindle again to sign in to Amazon."
       fi
       # Kindle did show its sign-in page, so it isn't signed in, even if Amazon's sign-in button
@@ -727,6 +798,7 @@ sign_in_window() {
   ensure_android_network "$serial" || true
   kfl_adb -s "$serial" shell wm density reset >/dev/null 2>&1 || true
   state_set display0_density ""
+  state_set display0_size ""
   kfl_adb -s "$serial" logcat -c >/dev/null 2>&1 || true
   match_color_scheme "$serial"
   launch=$(kfl_adb -s "$serial" shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$KINDLE_PKG" | tr -d '\r' | tail -n1)

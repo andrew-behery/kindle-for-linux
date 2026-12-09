@@ -173,6 +173,14 @@ assert_eq "density_for_scale 2" "320" "$(density_for_scale 2)"
 assert_eq "density_for_scale unknown" "160" "$(density_for_scale '')"
 assert_eq "density_for_scale junk" "160" "$(density_for_scale 'abc')"
 
+# Display 0 size: 600x800 dp scaled by density (Android's `large` tablet bucket, below `xlarge`)
+assert_eq "display0_size_for_density 160" "600x800" "$(display0_size_for_density 160)"
+assert_eq "display0_size_for_density 200" "750x1000" "$(display0_size_for_density 200)"
+assert_eq "display0_size_for_density 256" "960x1280" "$(display0_size_for_density 256)"
+assert_eq "display0_size_for_density 320" "1200x1600" "$(display0_size_for_density 320)"
+assert_eq "display0_size_for_density fallback" "600x800" "$(display0_size_for_density '')"
+assert_eq "display0_size_for_density junk" "600x800" "$(display0_size_for_density 'abc')"
+
 # The sign-in screen's size: Kindle's last window, else the setup window's (in desktop pixels, times
 # the scale), else a 900x1100 dp page; never smaller than Amazon's page needs; even height
 sis() { bash -c "source '$ROOT/lib.sh'; state_set window_px '$1'; sign_in_size $2" 2>/dev/null; }
@@ -279,6 +287,87 @@ assert_eq "kindle_signed_in returns 1 when signed out" "1" \
   "$(KFL_SCRCPY_DIR="$NET_STUB" MOCK_SIGNED_OUT=0 bash -c "source '$ROOT/lib.sh'; rc=0; kindle_signed_in emu || rc=\$?; echo \$rc")"
 assert_eq "kindle_signed_in returns 2 when account store is unknown" "2" \
   "$(KFL_SCRCPY_DIR="$NET_STUB" MOCK_SIGNED_OUT="" bash -c "source '$ROOT/lib.sh'; rc=0; kindle_signed_in emu || rc=\$?; echo \$rc")"
+
+# ensure_kindle_cover_sizes (runs the real sh/awk script via a local-shell adb stub)
+COV_STUB=$TMP/cov-stub
+mkdir -p "$COV_STUB"
+cat >"$COV_STUB/adb" <<'EOF'
+#!/usr/bin/env bash
+shift 2 # -s SERIAL
+[[ ${1:-} == shell ]] && shift
+exec "$@"
+EOF
+chmod +x "$COV_STUB/adb"
+
+# 1. Existing UserSettings.xml + cached covers + covers.db (clear=1)
+cov_root=$TMP/cov-existing
+cov_app=$cov_root/com.amazon.kindle
+mkdir -p "$cov_app/shared_prefs" "$cov_app/files/coverssmall" "$cov_app/files/coversmedium" \
+  "$cov_app/files/coverslarge" "$cov_app/files/home/cover" "$cov_app/databases"
+cat >"$cov_app/shared_prefs/UserSettings.xml" <<'EOF'
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <int name="COVER_IMAGE_WIDTH_SMALL" value="100" />
+    <int name="COVER_IMAGE_HEIGHT_SMALL" value="150" />
+    <int name="COVER_IMAGE_WIDTH_LARGE" value="900" />
+    <boolean name="other_pref" value="true" />
+</map>
+EOF
+touch "$cov_app/files/coverssmall/B0001" "$cov_app/files/coversmedium/B0001" \
+  "$cov_app/files/coverslarge/B0001" "$cov_app/files/home/cover/B0001"
+python3 - "$cov_app/databases/covers.db" <<'PYDB'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("CREATE TABLE Covers (BOOKID TEXT, COVERID TEXT, FILE_PATH TEXT, COVER_SIZE TEXT, COVER_TYPE TEXT, LAST_RETRY_DATE TIMESTAMP)")
+con.executemany("INSERT INTO Covers VALUES (?, ?, ?, ?, 'WEBSERVICE', 1)", [
+    ("B1", "B1", "/f/small/B1", "small"),
+    ("B1", "B1", "/f/medium/B1", "medium"),
+    ("B1", "B1", "/f/large/B1", "large"),
+])
+con.commit()
+con.close()
+PYDB
+cov_rc=$(KFL_SCRCPY_DIR="$COV_STUB" bash -c "source '$ROOT/lib.sh'; ensure_kindle_cover_sizes emu 1 '$cov_root'; echo \$?")
+assert_eq "ensure_kindle_cover_sizes succeeds on existing install" "0" "$cov_rc"
+cov_xml=$(<"$cov_app/shared_prefs/UserSettings.xml")
+assert_contains "cover floor raises SMALL width to 336" 'name="COVER_IMAGE_WIDTH_SMALL" value="336"' "$cov_xml"
+assert_contains "cover floor raises SMALL height to 504" 'name="COVER_IMAGE_HEIGHT_SMALL" value="504"' "$cov_xml"
+assert_contains "cover floor adds missing MEDIUM width 600" 'name="COVER_IMAGE_WIDTH_MEDIUM" value="600"' "$cov_xml"
+assert_contains "cover floor preserves larger existing LARGE width 900" 'name="COVER_IMAGE_WIDTH_LARGE" value="900"' "$cov_xml"
+assert_contains "cover floor adds missing LARGE height 720" 'name="COVER_IMAGE_HEIGHT_LARGE" value="720"' "$cov_xml"
+assert_contains "cover floor preserves unrelated prefs" 'name="other_pref" value="true"' "$cov_xml"
+assert_eq "clear=1 removes coverssmall files" "0" "$(find "$cov_app/files/coverssmall" -type f | wc -l)"
+assert_eq "clear=1 removes coversmedium files" "0" "$(find "$cov_app/files/coversmedium" -type f | wc -l)"
+assert_eq "clear=1 keeps coverslarge files" "1" "$(find "$cov_app/files/coverslarge" -type f | wc -l)"
+assert_eq "clear=1 keeps home/cover files" "1" "$(find "$cov_app/files/home/cover" -type f | wc -l)"
+if command -v sqlite3 >/dev/null; then
+  db_left=$(python3 -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); print(",".join(r[0] for r in c.execute("SELECT COVER_SIZE FROM Covers")))' "$cov_app/databases/covers.db")
+  assert_eq "clear=1 deletes small/medium rows from covers.db and keeps large" "large" "$db_left"
+fi
+
+# 2. Missing UserSettings.xml & shared_prefs/ (fresh install, clear=0)
+cov_fresh=$TMP/cov-fresh
+mkdir -p "$cov_fresh/com.amazon.kindle/files/coverssmall"
+touch "$cov_fresh/com.amazon.kindle/files/coverssmall/keepme"
+cov_rc=$(KFL_SCRCPY_DIR="$COV_STUB" bash -c "source '$ROOT/lib.sh'; ensure_kindle_cover_sizes emu 0 '$cov_fresh'; echo \$?")
+assert_eq "ensure_kindle_cover_sizes seeds fresh UserSettings.xml" "0" "$cov_rc"
+fresh_xml=$(<"$cov_fresh/com.amazon.kindle/shared_prefs/UserSettings.xml")
+assert_contains "fresh XML has SMALL 336" 'name="COVER_IMAGE_WIDTH_SMALL" value="336"' "$fresh_xml"
+assert_contains "fresh XML has MEDIUM 600" 'name="COVER_IMAGE_HEIGHT_MEDIUM" value="600"' "$fresh_xml"
+assert_eq "clear=0 preserves existing cover files" "1" "$(find "$cov_fresh/com.amazon.kindle/files/coverssmall" -type f | wc -l)"
+
+# 3. Self-closing <map /> and malformed XML
+cov_edge=$TMP/cov-edge
+mkdir -p "$cov_edge/com.amazon.kindle/shared_prefs"
+printf "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map />\n" >"$cov_edge/com.amazon.kindle/shared_prefs/UserSettings.xml"
+KFL_SCRCPY_DIR="$COV_STUB" bash -c "source '$ROOT/lib.sh'; ensure_kindle_cover_sizes emu 0 '$cov_edge'"
+edge_xml=$(<"$cov_edge/com.amazon.kindle/shared_prefs/UserSettings.xml")
+assert_contains "self-closing <map /> expands with SMALL 336" 'name="COVER_IMAGE_WIDTH_SMALL" value="336"' "$edge_xml"
+assert_contains "self-closing <map /> closes </map>" '</map>' "$edge_xml"
+
+printf 'not-xml-future-format\n' >"$cov_edge/com.amazon.kindle/shared_prefs/UserSettings.xml"
+KFL_SCRCPY_DIR="$COV_STUB" bash -c "source '$ROOT/lib.sh'; ensure_kindle_cover_sizes emu 0 '$cov_edge'"
+assert_eq "malformed UserSettings.xml is left untouched" "not-xml-future-format" "$(<"$cov_edge/com.amazon.kindle/shared_prefs/UserSettings.xml")"
 
 # android_connect & _ensure_emu_eth0 (stub adb)
 CON_STUB=$TMP/con-stub
