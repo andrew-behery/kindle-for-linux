@@ -30,6 +30,17 @@
   </categories>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.0.2" date="2026-12-09">
+      <description>
+        <p>Much snappier input and scrolling, faster cold starts, Library-first startup, and smoother Ctrl+F search.</p>
+        <ul>
+          <li>Enabled hardware GPU rendering (-gpu host) on NVIDIA desktops when the Flatpak NVIDIA GL runtime is installed, with automatic SwiftShader fallback.</li>
+          <li>Switched scrcpy video streaming to H.264 at 60 fps with even flex-display dimensions, asynchronous KindleInput window refreshes, and 5 ms synthetic taps for significantly lower input latency.</li>
+          <li>Trimmed cold-start time with up to 6 guest CPU cores, skipping the SwiftShader-only FallbackHome wait on host GPUs, tighter boot polling, and disabling more unused background Google/AOSP apps.</li>
+          <li>Cold-started Kindle directly into the Library tab instead of Home (so exiting a book returns to Library), and fixed pressing Ctrl+F a second time to refocus and highlight Kindle's native search bar instead of popping up Android's legacy search overlay.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.1" date="2026-12-09">
       <description>
         <p>Sharp book covers in the Library grid.</p>

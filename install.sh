@@ -227,8 +227,7 @@ fi
 # uses ~1 GB with Kindle open). No cameras or sensors. Its own screen only appears for
 # signing in (Kindle has its own window otherwise): a phone shape with large text, readable
 # even in a narrow tile.
-cores=$(nproc)
-((cores <= 4)) || cores=4
+cores=$(avd_cpu_cores)
 ram_mb=$(avd_ram_mb)
 # Earlier versions named the device kindle-for-linux: keep its Android data under the new name.
 if [[ -d $EMU_AVD_HOME/kindle-for-linux.avd && ! -e $EMU_AVD_HOME/$EMU_AVD.avd ]]; then

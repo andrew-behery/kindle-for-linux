@@ -357,6 +357,19 @@ emu_state() {
 }
 emu_booted() { [[ $(ADB_TIMEOUT=5 kfl_adb -s "$EMU_SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; }
 
+# Guest virtual CPU cores for the emulator AVD, capped at 6 so multi-core hosts boot Android and
+# launch ARM-translated Kindle faster without QEMU SMP spinlock overhead on large servers.
+avd_cpu_cores() {
+  if [[ ${KINDLE_EMULATOR_CORES:-} =~ ^[0-9]+$ && ${KINDLE_EMULATOR_CORES:-0} -ge 1 ]]; then
+    echo "$KINDLE_EMULATOR_CORES"
+    return 0
+  fi
+  local n
+  n=$(nproc 2>/dev/null || echo 2)
+  ((n <= 6)) || n=6
+  echo "$n"
+}
+
 # Guest RAM size (MB) for the emulator AVD, scaled to host memory so 4 GB VMs don't OOM while
 # larger hosts save ~1 GB of RSS compared with Android 15's 2560 MB default.
 avd_ram_mb() {
@@ -375,10 +388,22 @@ avd_ram_mb() {
   fi
 }
 
-# GPU: host hardware Vulkan/GLES when a real, accessible 3D render node exists; ANGLE-on-SwiftShader
-# (`swangle_indirect`) software rendering on NVIDIA (driver crashes), unaccelerated VMs,
-# VirGL-without-Venus VMs, with no X display (the host renderer draws through GLX, even with
-# -no-window), or after a previous `-gpu host` startup failure. KINDLE_EMULATOR_GPU overrides.
+# Whether NVIDIA host OpenGL/GLX is available in this environment. Inside Flatpak, NVIDIA only
+# works when the matching org.freedesktop.Platform.GL.nvidia-* extension is mounted; otherwise GLX
+# silently falls back to CPU llvmpipe (slower than swangle_indirect).
+_nvidia_gl_available() {
+  if ! in_flatpak; then
+    return 0
+  fi
+  compgen -G "${KFL_GL_DIR:-/usr/lib/x86_64-linux-gnu/GL}/nvidia-*" >/dev/null
+}
+
+# GPU: host hardware Vulkan/GLES when a real, accessible 3D render node exists (including NVIDIA
+# when the matching Flatpak NVIDIA GL runtime is installed); ANGLE-on-SwiftShader
+# (`swangle_indirect`) software rendering on unaccelerated VMs, VirGL-without-Venus VMs, with no X
+# display (the host renderer draws through GLX, even with -no-window), on NVIDIA inside Flatpak
+# without a matching GL runtime, or after a previous `-gpu host` startup failure.
+# KINDLE_EMULATOR_GPU overrides.
 # Why `swangle_indirect` instead of legacy `swiftshader_indirect`: legacy `gles_swiftshader/libGLESv2.so`
 # executes JIT code on the process `[heap]`, which SELinux-enforcing distros (`selinuxuser_execheap=off`,
 # e.g. Fedora/RHEL/Bazzite) deny with `SIGSEGV`; `swangle_indirect` uses modern Vulkan SwiftShader
@@ -391,7 +416,7 @@ emu_gpu() {
     echo "$KINDLE_EMULATOR_GPU"
     return 0
   fi
-  if [[ -z ${DISPLAY:-} || -e /proc/driver/nvidia/version || $(state_get emu_gpu_fallback) == 1 ]]; then
+  if [[ -z ${DISPLAY:-} || $(state_get emu_gpu_fallback) == 1 ]]; then
     echo swangle_indirect
     return 0
   fi
@@ -402,7 +427,10 @@ emu_gpu() {
     read -r drv _ <<<"$(_drm_node_info "$node" || true)"
     [[ -n $drv ]] || continue
     case $drv in
-      nvidia | nouveau | vmwgfx | bochs | bochs-drm | cirrus | qxl | vboxvideo | simpledrm | vkms | udl | evdi | vgem | hyperv_drm | ast | mgag200 | gm12u320 | gud | repaper | virtio-pci | virtio_gpu) continue ;;
+      nvidia)
+        _nvidia_gl_available || continue
+        ;;
+      nouveau | vmwgfx | bochs | bochs-drm | cirrus | qxl | vboxvideo | simpledrm | vkms | udl | evdi | vgem | hyperv_drm | ast | mgag200 | gm12u320 | gud | repaper | virtio-pci | virtio_gpu) continue ;;
     esac
     echo host
     return 0
@@ -415,7 +443,7 @@ emu_gpu() {
 # background system crash can never cover Kindle where sign-in looks for Amazon's button. Safe to
 # run repeatedly (guarded by state).
 ensure_emulator_trimmed() { # $1 = serial
-  [[ $(state_get android_trimmed) != 3 ]] || return 0
+  [[ $(state_get android_trimmed) != 4 ]] || return 0
   # shellcheck disable=SC2016
   kfl_adb -s "$1" shell '
     for pkg in \
@@ -432,12 +460,21 @@ ensure_emulator_trimmed() { # $1 = serial
       com.android.providers.calendar com.google.android.apps.wallpaper \
       com.google.android.cellbroadcastreceiver com.android.traceur \
       com.google.android.configupdater com.google.android.healthconnect.controller \
-      com.android.printspooler com.android.localtransport; do
+      com.google.android.health.connect.backuprestore \
+      com.android.printspooler com.android.bips com.google.android.printservice.recommendation \
+      com.android.localtransport com.google.android.federatedcompute \
+      com.google.android.ondevicepersonalization.services \
+      com.google.android.apps.wallpaper.nexus com.google.android.apps.customization.pixel \
+      com.google.android.telephony.satellite com.google.android.onetimeinitializer \
+      com.google.android.youtube com.google.android.deskclock \
+      com.google.android.projection.gearhead com.google.android.tag \
+      com.android.camera2 com.android.imsserviceentitlement \
+      com.android.DeviceAsWebcam com.android.dreams.basic com.android.emergency; do
       pm disable-user --user 0 "$pkg" >/dev/null 2>&1 || true
     done
     settings put global hide_error_dialogs 1
   ' >/dev/null 2>&1 || return 0
-  state_set android_trimmed 3
+  state_set android_trimmed 4
 }
 
 # The emulator's download carries QEMU for every kind of guest CPU. Kindle's virtual device is
@@ -476,7 +513,8 @@ emu_renderer_failed() { grep -qE 'Could not (start renderer|initialize emulated 
 # Emulator exited because the AVD lock is still held by a previous instance (not a GPU failure).
 emu_lock_error() {
   [[ $1 == *"Running multiple emulators with the same AVD"* ||
-    $1 == *"Another emulator instance is running"* ]]
+    $1 == *"Another emulator instance is running"* ||
+    $1 == *'Failed to get "write" lock'* ]]
 }
 # Kill an emulator that never booted (there's nothing for a clean power-off to save).
 emu_kill() {
@@ -493,18 +531,24 @@ emu_kill() {
 }
 
 emu_start() { # $1 = seconds to wait for the boot; EMU_WINDOW=1 shows the emulator's own window
-  local deadline=$((SECONDS + ${1:-180})) log=$STATE_DIR/emulator.log window=(-no-window) gpu ram_mb cfg
+  local deadline=$((SECONDS + ${1:-180})) log=$STATE_DIR/emulator.log window=(-no-window) gpu ram_mb cores cfg
   local off=0 out lock_tries=0 cold_boot=0
   mkdir -p "$STATE_DIR"
   kfl_adb start-server >/dev/null 2>&1 || true
   [[ ${EMU_WINDOW:-} != 1 ]] || window=()
   gpu=$(emu_gpu)
   ram_mb=$(avd_ram_mb)
+  cores=$(avd_cpu_cores)
   if [[ -z $(emu_pid) ]]; then
     cold_boot=1
     cfg=$EMU_AVD_HOME/$EMU_AVD.avd/config.ini
-    if [[ -f $cfg && $(sed -n 's/^hw\.ramSize=//p' "$cfg") != "$ram_mb" ]]; then
-      sed -i "s/^hw\\.ramSize=.*/hw.ramSize=$ram_mb/" "$cfg"
+    if [[ -f $cfg ]]; then
+      if [[ $(sed -n 's/^hw\.ramSize=//p' "$cfg") != "$ram_mb" ]]; then
+        sed -i "s/^hw\\.ramSize=.*/hw.ramSize=$ram_mb/" "$cfg"
+      fi
+      if [[ $(sed -n 's/^hw\.cpu\.ncore=//p' "$cfg") != "$cores" ]]; then
+        sed -i "s/^hw\\.cpu\\.ncore=.*/hw.cpu.ncore=$cores/" "$cfg"
+      fi
     fi
     # Clear stale AVD lockfiles left behind by a previous crash: inside Flatpak's PID namespace,
     # a dead QEMU's low PID in hardware-qemu.ini.lock collides with an unrelated live process
@@ -561,7 +605,7 @@ emu_start() { # $1 = seconds to wait for the boot; EMU_WINDOW=1 shows the emulat
       fi
       return 1 # it quit: see emulator.log
     fi
-    sleep 0.3
+    sleep 0.15
   done
   # Asked for the GPU but got a CPU renderer: Kindle works, just slower and hotter. Say so where
   # --diagnostics and bug reports will see it.
@@ -579,14 +623,16 @@ emu_start() { # $1 = seconds to wait for the boot; EMU_WINDOW=1 shows the emulat
   # before opening a virtual display: on SwiftShader it runs ~2-3 s after sys.boot_completed=1,
   # and a virtual display resized mid-transition can have its new BufferQueue overwritten by
   # Transition #1's stale initial surface (Unable to connect BQ producer: -19), leaving scrcpy
-  # blank until the window is resized again.
-  if ((cold_boot)); then
-    local home_dl=$((SECONDS + 8))
+  # blank until the window is resized again. On hardware `-gpu host`, Transition #1 finishes
+  # before boot_completed (and watch_app still auto-reopens on no-frame as a safety net).
+  if ((cold_boot)) && [[ $gpu != host ]]; then
+    local home_dl=$((SECONDS + 8)) saw_fb=0
     while ((SECONDS < home_dl)) &&
       ADB_TIMEOUT=5 kfl_adb -s "$EMU_SERIAL" shell dumpsys window windows 2>/dev/null | grep -q FallbackHome; do
-      sleep 0.3
+      saw_fb=1
+      sleep 0.2
     done
-    sleep 0.3
+    ((!saw_fb)) || sleep 0.25
   fi
 }
 # A clean Android power-off (so recent writes, like a sign-in or a reading position, reach the
@@ -670,7 +716,7 @@ android_connect() {
   [[ $st != offline ]] || kfl_adb disconnect "$EMU_ADB_TCP" >/dev/null 2>&1 || true
   until [[ $(ADB_TIMEOUT=5 kfl_adb -s "$EMU_SERIAL" get-state 2>/dev/null) == device ]]; do
     ((SECONDS < deadline)) || return 1
-    sleep 0.3
+    sleep 0.15
   done
   if emu_console redir list | grep -qE "(^|[[:space:]])tcp:${EMU_ADB_TCP_PORT}[[:space:]]" ||
     [[ $(emu_console redir add "tcp:$EMU_ADB_TCP_PORT:5555") == *OK* ]]; then
@@ -689,7 +735,7 @@ android_connect() {
     until eth_out=$(ADB_TIMEOUT=3 kfl_adb -s "$EMU_SERIAL" shell ip -4 addr show eth0 2>/dev/null) &&
       _eth0_ready "$eth_out"; do
       ((SECONDS < net_deadline)) || break
-      sleep 0.2
+      sleep 0.1
     done
     if _eth0_ready "$eth_out" && _try_adb_tcp; then
       echo "$EMU_ADB_TCP"
@@ -720,7 +766,7 @@ ensure_android_network() { # $1 = serial, [$2 = seconds to wait before bouncing 
   _kfl_has_route && return 0
   deadline=$((SECONDS + wait_s))
   while ((SECONDS < deadline)); do
-    sleep 0.5
+    sleep 0.2
     _kfl_has_route && return 0
   done
   for _ in 1 2; do
@@ -735,7 +781,7 @@ ensure_android_network() { # $1 = serial, [$2 = seconds to wait before bouncing 
     ' >/dev/null 2>&1 || true
     deadline=$((SECONDS + 10))
     while ((SECONDS < deadline)); do
-      sleep 0.5
+      sleep 0.2
       _kfl_has_route && return 0
     done
   done

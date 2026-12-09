@@ -88,7 +88,7 @@ four upstream commits, unchanged). Its server, inside Android, has
 [`scrcpy-server/secure-display.patch`](scrcpy-server/secure-display.patch) (built from scrcpy's
 tagged source by [`scrcpy-server/build.sh`](scrcpy-server/build.sh)): Kindle's desktop keys and
 mouse buttons (`KindleInput.java`, see [Use](#use)), a fix for fast window resizes on Android 14/15,
-an even picture height (Android 15's VP8 encoder shifts the colors of odd-height pictures), and a
+even picture dimensions for 1:1 sharp H.264/VP8 encoding, opening directly onto the Library tab, and a
 secure screen for signing in. Amazon marks its sign-in page as secure, and Android blanks secure
 pages out of screen captures, which is what Kindle's window shows. So for signing in, the server
 runs as Android's system user (via `adb root`) and marks its screen secure. The system user can't
@@ -154,7 +154,7 @@ From a terminal, `flatpak run io.github.andrew_behery.KindleForLinux` opens Kind
 |---|---|
 | CPU | x86_64 with virtualization (Intel VT-x or AMD-V) turned on in the firmware; in a virtual machine, nested virtualization |
 | KVM | `/dev/kvm` usable by you (most distros; otherwise setup shows the one command that fixes it) |
-| GPU | any: your GPU draws Android where it can, or the CPU (SwiftShader) on NVIDIA and in VMs without 3D |
+| GPU | any: your GPU draws Android where it can (including NVIDIA with Flatpak's NVIDIA GL runtime), falling back to SwiftShader on CPUs or VMs without 3D |
 | Memory | 6 GB or more recommended, 4 GB minimum (Android holds 2–3 GB while it's loaded, open or paused; paused, Linux can compress it) |
 | Disk | about 6 GB in your home folder |
 | Desktop | Wayland or X11 |

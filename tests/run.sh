@@ -79,6 +79,14 @@ assert_eq "emu_gpu without an X display is swangle_indirect" "swangle_indirect" 
   "$(env -u DISPLAY -u KINDLE_EMULATOR_GPU WAYLAND_DISPLAY=wayland-1 bash -c "source '$ROOT/lib.sh'; emu_gpu")"
 assert_eq "emu_gpu KINDLE_EMULATOR_GPU overrides" "host" \
   "$(env -u DISPLAY KINDLE_EMULATOR_GPU=host bash -c "source '$ROOT/lib.sh'; emu_gpu")"
+# _nvidia_gl_available: in Flatpak, requires a mounted nvidia-* GL runtime extension
+mkdir -p "$TMP/gl-with-nv/nvidia-620-73-04" "$TMP/gl-no-nv/default"
+assert_eq "_nvidia_gl_available true in Flatpak with matching nvidia-* dir" "yes" \
+  "$(FLATPAK_ID=io.github.andrew_behery.KindleForLinux KFL_GL_DIR="$TMP/gl-with-nv" bash -c "source '$ROOT/lib.sh'; _nvidia_gl_available && echo yes || echo no")"
+assert_eq "_nvidia_gl_available false in Flatpak without nvidia-* dir" "no" \
+  "$(FLATPAK_ID=io.github.andrew_behery.KindleForLinux KFL_GL_DIR="$TMP/gl-no-nv" bash -c "source '$ROOT/lib.sh'; _nvidia_gl_available && echo yes || echo no")"
+assert_eq "_nvidia_gl_available true outside Flatpak" "yes" \
+  "$(env -u FLATPAK_ID KFL_GL_DIR="$TMP/gl-no-nv" bash -c "source '$ROOT/lib.sh'; _nvidia_gl_available && echo yes || echo no")"
 emu_log=$TMP/emulator.log
 printf '%s\n' 'ERROR        | Could not initialize emulated framebuffer' 'ERROR        | Could not start renderer' >"$emu_log"
 assert_eq "emu_renderer_failed spots a renderer that never started" "yes" \
@@ -90,6 +98,8 @@ assert_eq "emu_lock_error spots emulator 37.3.10 lock message" "yes" \
   "$(bash -c "source '$ROOT/lib.sh'; emu_lock_error 'ERROR | Another emulator instance is running.' && echo yes || echo no")"
 assert_eq "emu_lock_error spots legacy multi-emulator message" "yes" \
   "$(bash -c "source '$ROOT/lib.sh'; emu_lock_error 'Running multiple emulators with the same AVD' && echo yes || echo no")"
+assert_eq "emu_lock_error spots QEMU qcow2 write-lock message" "yes" \
+  "$(bash -c "source '$ROOT/lib.sh'; emu_lock_error 'Failed to get \"write\" lock' && echo yes || echo no")"
 assert_eq "emu_lock_error ignores real GPU failure" "no" \
   "$(bash -c "source '$ROOT/lib.sh'; emu_lock_error 'ERROR | Could not start renderer' && echo yes || echo no")"
 
@@ -201,12 +211,24 @@ assert_eq "sign_in_size prefers the setup window's size to the screen" "930x1000
   "$(KINDLE_SCREEN_PX=1920x1080 KINDLE_WINDOW_HINT=581x625 KINDLE_DISPLAY_SCALE=1.6 sis '' 256)"
 state_set window_px ""
 
-# The checked-in server was rebuilt from the patch: it keeps flex displays at an even height
-# (Android 15's VP8 encoder shifts the colors of odd heights)
-assert_eq "secure-display.patch has the even-height fix" "1" \
+# The checked-in server was rebuilt from the patch: it rounds odd flex widths & heights up to even
+# (1:1 sharp H.264 / VP8), refreshes KindleInput window state asynchronously, guards Ctrl+F so
+# pressing it again inside search refocuses & highlights the search bar instead of opening Android's
+# legacy SearchDialog overlay, and cold-starts Kindle onto Library instead of Home
+assert_eq "secure-display.patch has the even-size constrainFlex fix" "1" \
   "$(grep -c 'private static Size constrainFlex' "$ROOT/scrcpy-server/secure-display.patch")"
-assert_eq "scrcpy-server-secure is built with the even-height fix" "True" \
+assert_eq "secure-display.patch guards Ctrl+F search() and refocuses search bar" "1" \
+  "$(grep -c 'private static void refocusAndSelectSearch' "$ROOT/scrcpy-server/secure-display.patch")"
+assert_eq "secure-display.patch cold-starts Kindle onto Library deep link" "1" \
+  "$(grep -c 'https://read.amazon.com/application/library' "$ROOT/scrcpy-server/secure-display.patch")"
+assert_eq "scrcpy-server-secure is built with constrainFlex" "True" \
   "$(python3 -I -c 'import sys, zipfile; print(b"constrainFlex" in zipfile.ZipFile(sys.argv[1]).read("classes.dex"))' "$ROOT/scrcpy-server/scrcpy-server-secure")"
+assert_eq "scrcpy-server-secure is built with async KindleInput window refresh" "True" \
+  "$(python3 -I -c 'import sys, zipfile; print(b"refreshWindowsAsync" in zipfile.ZipFile(sys.argv[1]).read("classes.dex"))' "$ROOT/scrcpy-server/scrcpy-server-secure")"
+assert_eq "scrcpy-server-secure is built with Ctrl+F search refocus" "True" \
+  "$(python3 -I -c 'import sys, zipfile; print(b"refocusAndSelectSearch" in zipfile.ZipFile(sys.argv[1]).read("classes.dex"))' "$ROOT/scrcpy-server/scrcpy-server-secure")"
+assert_eq "scrcpy-server-secure is built with Library cold-start deep link" "True" \
+  "$(python3 -I -c 'import sys, zipfile; print(b"https://read.amazon.com/application/library" in zipfile.ZipFile(sys.argv[1]).read("classes.dex"))' "$ROOT/scrcpy-server/scrcpy-server-secure")"
 
 # desktop_color_scheme
 assert_eq "desktop_color_scheme portal dark" "dark" \
@@ -230,6 +252,39 @@ assert_eq "_drm_node_info direct features empty" "" "$feat"
 read -r drv feat <<<"$(_drm_node_info "$TMP/sys/renderD128")"
 assert_eq "_drm_node_info virtio-pci child driver" "virtio_gpu" "$drv"
 assert_eq "_drm_node_info virtio-pci child features path" "$TMP/sys/renderD128/device/virtio0/features" "$feat"
+
+# avd_cpu_cores
+assert_eq "avd_cpu_cores respects valid override" "5" "$(KINDLE_EMULATOR_CORES=5 avd_cpu_cores)"
+cores_default=$(KINDLE_EMULATOR_CORES=0 avd_cpu_cores)
+if [[ $cores_default =~ ^[1-6]$ ]]; then
+  printf '  ok   avd_cpu_cores caps default to 1-6 (%s)\n' "$cores_default"
+  PASS=$((PASS + 1))
+else
+  printf '  FAIL avd_cpu_cores unexpected value: %s\n' "$cores_default" >&2
+  FAIL=$((FAIL + 1))
+fi
+assert_eq "emu_start syncs hw.cpu.ncore and skips FallbackHome wait on -gpu host" "6:no-dumpsys" "$(
+  bash -c '
+    export XDG_DATA_HOME="'"$TMP"'/cores-data" XDG_STATE_HOME="'"$TMP"'/cores-state" KINDLE_EMULATOR_GPU=host KINDLE_EMULATOR_CORES=6
+    source "'"$ROOT"'/lib.sh"
+    mkdir -p "$EMU_AVD_HOME/$EMU_AVD.avd" "$STATE_DIR"
+    printf "hw.ramSize=1920\nhw.cpu.ncore=4\n" >"$EMU_AVD_HOME/$EMU_AVD.avd/config.ini"
+    kfl_adb() {
+      if [[ "$*" == *"dumpsys window windows"* ]]; then
+        echo 1 >"$STATE_DIR/saw_dumpsys"
+      fi
+      return 0
+    }
+    emu_prune() { return 0; }
+    _emu_launch() { echo 1 >"$STATE_DIR/launched"; }
+    emu_pid() { [[ -f "$STATE_DIR/launched" ]] && echo 99999 || true; }
+    emu_booted() { [[ -f "$STATE_DIR/launched" ]]; }
+    emu_start 10 >/dev/null 2>&1
+    nc=$(sed -n "s/^hw\.cpu\.ncore=//p" "$EMU_AVD_HOME/$EMU_AVD.avd/config.ini")
+    [[ -f "$STATE_DIR/saw_dumpsys" ]] && ds=saw-dumpsys || ds=no-dumpsys
+    printf "%s:%s\n" "$nc" "$ds"
+  '
+)"
 
 # avd_ram_mb
 assert_eq "avd_ram_mb respects valid override" "2048" "$(KINDLE_EMULATOR_RAM=2048 avd_ram_mb)"

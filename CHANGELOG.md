@@ -2,6 +2,20 @@
 
 All notable changes to Kindle for Linux are documented here.
 
+## [v1.0.2] - 2026-12-09
+
+### Improved
+- **Hardware GPU rendering on NVIDIA desktops.** `emu_gpu()` now enables `-gpu host` on NVIDIA when the matching Flatpak `org.freedesktop.Platform.GL.nvidia-*` runtime is mounted (with automatic fallback to `swangle_indirect` if absent or if host rendering fails), slashing frame times and cutting Android cold boot by ~7–8 s on NVIDIA GPUs.
+- **Lower input & display latency (H.264 @ 60 fps + async `KindleInput`).** Switched `scrcpy` video defaults from `vp8 / 16M / 30 fps` to `h264 / 12M / 60 fps` (roughly 2× faster software encoding on Android 15, using `org.gnome.Platform`'s built-in H.264 decoder), updated `constrainFlex()` in `scrcpy-server-secure` to round both odd widths and odd heights up to even for crisp 1:1 scaling, eliminated blocking `dumpsys window windows` calls during library scrolling and page turns in `KindleInput.java` via asynchronous window-state refreshes, and shortened synthetic tap holds from `40 ms` to `5 ms`.
+- **Faster cold start.** Allowed up to 6 guest CPU cores on 6+ core hosts (`avd_cpu_cores()` synced into `config.ini` on cold boot), skipped the SwiftShader-only `FallbackHome` wait on `-gpu host`, tightened boot/connect/network poll intervals, batched Display 0 `wm density`/`wm size` updates into one `adb shell` call, and disabled additional unused Google/AOSP leaf apps (`android_trimmed=4`).
+- **Default to Library instead of Home.** Cold starts now open Kindle directly onto its **Library** tab via Kindle's built-in `https://read.amazon.com/application/library` deep link (keeping warm handoffs like sign-in intact), so both opening the app and exiting a book land in your Library instead of Home.
+
+### Fixed
+- **`Ctrl+F` double-press opening Android's legacy search overlay.** Pressing `Ctrl+F` a second time while already in Kindle's library or in-book search bar no longer triggers Android's system `SearchDialog` overlay; instead it refocuses Kindle's search bar and selects all text (`Ctrl+A`) so typing immediately replaces the current search term.
+- **False permanent software-GPU fallback on QEMU write-lock collisions.** Recognized QEMU's `Failed to get "write" lock` message in `emu_lock_error()` so a transient lock during restart retries instead of setting `emu_gpu_fallback=1`.
+
+**Full Changelog**: https://github.com/andrew-behery/kindle-for-linux/compare/v1.0.1...v1.0.2
+
 ## [v1.0.1] - 2026-12-09
 
 ### Fixed

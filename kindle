@@ -205,23 +205,22 @@ display0_metrics_info() { # $1 = serial -> "<cur_density> <cur_size>"
 #   600x600 dp medium, 720x720 dp large) at every display scale without triggering `xlarge`'s
 #   larger reader/UI fonts (20sp vs 18sp) or making Pixel Launcher crash-loop.
 set_display0_metrics() { # $1 = serial, $2 = density, [$3 = force-stop Kindle if changed (1/0)], [$4 = target_size (default 600x800 dp)]
-  local target_d=$2 stop=${3:-0} target_s=${4:-} cur_d=0 cur_s="" changed=0
+  local target_d=$2 stop=${3:-0} target_s=${4:-} cur_d=0 cur_s="" need_d=0 need_s=0 cmd=""
   [[ -n $target_s ]] || target_s=$(display0_size_for_density "$target_d")
   read -r cur_d cur_s <<<"$(display0_metrics_info "$1")"
   if [[ ! $cur_d =~ ^[0-9]+$ || $cur_d -ne $target_d ]]; then
-    if kfl_adb -s "$1" shell wm density "$target_d" >/dev/null 2>&1; then
-      state_set display0_density "$target_d"
-      changed=1
-    fi
+    need_d=1
+    cmd="wm density $target_d"
   fi
   if [[ $cur_s != "$target_s" ]]; then
-    if kfl_adb -s "$1" shell wm size "$target_s" >/dev/null 2>&1; then
-      state_set display0_size "$target_s"
-      changed=1
-    fi
+    need_s=1
+    cmd="${cmd:+$cmd && }wm size $target_s"
   fi
-  if ((changed && stop)); then
-    kfl_adb -s "$1" shell am force-stop "$KINDLE_PKG" >/dev/null 2>&1 || true
+  ((need_d || need_s)) || return 0
+  ((!stop)) || cmd="$cmd && { am force-stop $KINDLE_PKG >/dev/null 2>&1 || true; }"
+  if kfl_adb -s "$1" shell "$cmd" >/dev/null 2>&1; then
+    ((!need_d)) || state_set display0_density "$target_d"
+    ((!need_s)) || state_set display0_size "$target_s"
   fi
 }
 
@@ -560,19 +559,20 @@ open_kindle() { # $1 = auto (sign in first if Kindle isn't signed in yet) or sig
     # screen and Alt+H leaves Kindle) to Right Super, which nobody presses by accident. F11 still
     # toggles fullscreen.
     extra+=(--shortcut-mod=rsuper)
-    # H.264 requires even dimensions, so odd tiled window widths (e.g. 941 px) get rounded down by
-    # 1 px and blurred across the screen; default 8M/10s I-frames also leave static text soft
-    # after transitions. VP8 allows 1x1 alignment (1:1 pixels) with crisp static keyframes; 30 fps
-    # halves software rendering/encoding spikes during scrolling while static pages encode 0 fps.
+    # H.264 (c2.android.avc.encoder) encodes ~2x faster than VP8 on Android 15 (~12.5 ms vs ~28 ms
+    # at 720p) and stays within its 12M bitrate limit. Our patched server rounds odd flex-display
+    # widths and heights up to even so the client draws 1:1 unscaled without blurring (see
+    # constrainFlex in secure-display.patch). 60 fps halves frame-pacing latency during scrolling
+    # and page turns while static pages still encode 0 fps; 1s I-frames keep static text sharp right
+    # after transitions.
     extra+=(
-      --video-codec="${KINDLE_VIDEO_CODEC:-vp8}"
-      --video-bit-rate="${KINDLE_BIT_RATE:-16M}"
-      --max-fps="${KINDLE_MAX_FPS:-30}"
+      --video-codec="${KINDLE_VIDEO_CODEC:-h264}"
+      --video-bit-rate="${KINDLE_BIT_RATE:-12M}"
+      --max-fps="${KINDLE_MAX_FPS:-60}"
       --video-codec-options=i-frame-interval=1
     )
-    # Android 15's VP8 encoder shifts the colors of pictures with an odd height (a green band along
-    # the top). Our server rounds the height up to even; with another server, ask scrcpy for even
-    # sizes (rounded down, so slightly softer, but the right colors).
+    # With an unpatched server (no constrainFlex round-up), ask scrcpy for even sizes so H.264
+    # (and Android 15's VP8 chroma layout) stay aligned.
     if ((!use_patched_server)) && [[ $mode != sign-in ]] && "$sbin" --help 2>/dev/null | grep -q -- '--min-size-alignment'; then
       extra+=(--min-size-alignment=2)
     fi
